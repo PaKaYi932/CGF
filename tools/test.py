@@ -424,7 +424,7 @@ def main():
                      float(snap['lam'].min()), float(snap['lam'].max())))
         if snap.get('resid_all') is not None:
             _rav = snap['resid_all']
-            _rav = _rav[0] if _rav.dim() == 2 else _rav[0, :, -1, :]
+            _rav = _rav[0, :, -1, :] if _rav.dim() == 4 else _rav[0]
             print('  末轮残差 |r| 均值 %.3f 格 / 最大 %.3f 格' % (
                 float(_rav.abs().mean()), float(_rav.abs().max())))
     if map_stats_ir is not None:

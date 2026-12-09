@@ -64,7 +64,7 @@ output_dir: ./output/gmdetr_r50vd_6x_llvip_train3
 EfficientFusionEncoder:
   ctm_rounds: 1                  # ← 写这一行即可（不写 = 4）
   ctm_level: 0                   # C3（stride 8）
-  use_ctm: false                  # ★ CTM 对齐分支总开关：关掉则不建 ctm_aligner / ctm_proj /
+  use_ctm: True                  # ★ CTM 对齐分支总开关：关掉则不建 ctm_aligner / ctm_proj /
                                  #   调制器，默认也不再合成 RGB 错位 ⇒ 纯双分支融合基线
                                  #   ★ 必须写在本块内；写在 yml 顶层不会传给构造器
   ctm_synth_shift: False         # ★ 合成错位开关（与 use_ctm 解耦）：

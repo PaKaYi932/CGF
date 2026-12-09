@@ -49,7 +49,8 @@
 │   └── runtime.yml
 ├── src/                  # 模型、数据、优化器、求解器
 ├── tools/
-│   ├── train.py          # 训练 / 评测入口（--test-only 即仅评测）
+│   ├── train.py          # 单模态入口（RT-DETR 原生）
+│   ├── train_X.py        # 双模态（IR+RGB）入口——CGF 用这个
 │   ├── test.py           # 单图推理与合成错位分析（--shift / --scan）
 │   ├── export_onnx.py
 │   ├── demo_pipeline.py
@@ -167,12 +168,21 @@ EOF
 
 ### 训练（4 卡示例）
 
+> **入口说明**：本仓库的 RGB–IR 模型是双模态的，dataloader 返回 `(ir, rgb, targets)`，
+> 因此必须用 **`tools/train_X.py`**（内部调用 `fitX()` / `valX()`）。`tools/train.py` 是 RT-DETR 的单模态入口，
+> 遇到成对数据会直接报错。
+
 ```bash
-torchrun --nproc_per_node=4 tools/train.py \
-    -c configs/rtdetr/gmdetr_r50vd_6x_align_flir_X.yml
+# CGF（4 卡）
+torchrun --nproc_per_node=4 tools/train_X.py \
+    -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3_8gpu.yml
+
+# 可复现的基线：仅把 use_ctm 置为 false
+torchrun --nproc_per_node=4 tools/train_X.py \
+    -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3_baseline.yml
 ```
 
-双卡示例见 `tools/train_dist.sh`。常用参数：
+双卡示例见 `tools/train_X_dist.sh`。常用参数：
 
 | 参数 | 含义 |
 |---|---|
@@ -185,8 +195,8 @@ torchrun --nproc_per_node=4 tools/train.py \
 ### 评测
 
 ```bash
-python tools/train.py -c configs/rtdetr/gmdetr_r50vd_6x_align_flir_X.yml \
-    -r /path/to/CGF.pth --test-only
+python tools/train_X.py -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3.yml \
+    -r /path/to/cgf_flir.pth --test-only
 ```
 
 ### 单图推理 / 合成错位分析
@@ -232,19 +242,24 @@ python tools/analysis/run_compare.py --limit 50 --out-dir /tmp/try   # 先小规
 
 ### 用权重复现结果
 
+CGF 与基线共用同一套训练配方，唯一开关是 `EfficientFusionEncoder` 里的 `use_ctm`
+（CGF 为 `True`，纯双分支基线为 `false`）。
+
 ```bash
 # FLIR-aligned（表 IV）
-python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3_8gpu.yml \
+python tools/train_X.py -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3.yml \
     -r cgf_flir.pth --test-only
-python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3_8gpu.yml \
+python tools/train_X.py -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3_baseline.yml \
     -r baseline_flir.pth --test-only
 
 # LLVIP（表 V）
-python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_llvip_train3_8gpu.yml \
+python tools/train_X.py -c configs/gmdetr/gmdetr_r50vd_6x_llvip_train3.yml \
     -r cgf_llvip.pth --test-only
-python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_llvip_train3_8gpu.yml \
+python tools/train_X.py -c configs/gmdetr/gmdetr_r50vd_6x_llvip_train3_baseline.yml \
     -r baseline_llvip.pth --test-only
 ```
+
+四种「权重 × 配置」组合均已在仓库内实测：加载 `missing = 0 / unexpected = 0`，指标完全复现。
 
 ### 权重的精确训练配置
 

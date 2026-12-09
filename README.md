@@ -64,7 +64,8 @@ aligned targets are strongly activated in the last column.
 │   └── runtime.yml
 ├── src/                  # models, data, optimizer, solver
 ├── tools/
-│   ├── train.py          # train / evaluate (--test-only evaluates only)
+│   ├── train.py          # single-modal entry (inherited from RT-DETR)
+│   ├── train_X.py        # dual-modal (IR+RGB) entry — use this for CGF
 │   ├── test.py           # single-image inference + synthetic-shift probe
 │   ├── export_onnx.py
 │   ├── demo_pipeline.py
@@ -187,12 +188,21 @@ EOF
 
 ### Training (4 GPUs)
 
+> **Entry point.** The RGB–IR models here are dual-modal: the dataloader yields
+> `(ir, rgb, targets)`, so use **`tools/train_X.py`** (which calls `fitX()` / `valX()`).
+> `tools/train.py` is the single-modal path inherited from RT-DETR and will fail on paired batches.
+
 ```bash
-torchrun --nproc_per_node=4 tools/train.py \
-    -c configs/rtdetr/gmdetr_r50vd_6x_align_flir_X.yml
+# CGF (4 GPUs)
+torchrun --nproc_per_node=4 tools/train_X.py \
+    -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3_8gpu.yml
+
+# reproducible baseline: identical except `use_ctm: false`
+torchrun --nproc_per_node=4 tools/train_X.py \
+    -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3_baseline.yml
 ```
 
-A 2-GPU example is provided in `tools/train_dist.sh`. Common arguments:
+A 2-GPU example is provided in `tools/train_X_dist.sh`. Common arguments:
 
 | Flag | Meaning |
 |---|---|
@@ -205,7 +215,7 @@ A 2-GPU example is provided in `tools/train_dist.sh`. Common arguments:
 ### Evaluation
 
 ```bash
-python tools/train.py -c configs/rtdetr/gmdetr_r50vd_6x_align_flir_X.yml \
+python tools/train_X.py -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3.yml \
     -r /path/to/cgf_flir.pth --test-only
 ```
 
@@ -256,19 +266,25 @@ checkpoint of the 6x training schedule:
 
 ### Reproducing the reported numbers
 
+CGF and the baseline share the same recipe; the only switch is `use_ctm` inside
+`EfficientFusionEncoder` (`True` for CGF, `false` for the pure two-branch baseline).
+
 ```bash
 # FLIR-aligned (Table IV)
-python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3_8gpu.yml \
+python tools/train_X.py -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3.yml \
     -r cgf_flir.pth --test-only
-python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3_8gpu.yml \
+python tools/train_X.py -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3_baseline.yml \
     -r baseline_flir.pth --test-only
 
 # LLVIP (Table V)
-python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_llvip_train3_8gpu.yml \
+python tools/train_X.py -c configs/gmdetr/gmdetr_r50vd_6x_llvip_train3.yml \
     -r cgf_llvip.pth --test-only
-python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_llvip_train3_8gpu.yml \
+python tools/train_X.py -c configs/gmdetr/gmdetr_r50vd_6x_llvip_train3_baseline.yml \
     -r baseline_llvip.pth --test-only
 ```
+
+All four combinations were verified in this repository: the checkpoints load with
+`missing = 0 / unexpected = 0`, and the numbers above are reproduced exactly.
 
 ### Exact configurations of the released weights
 
