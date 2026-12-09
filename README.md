@@ -10,6 +10,30 @@
 - **PFE（预融合增强）**：用同位内容语义对特征做提纯式增强；
 - **COC（内容偏移补偿）**：把错位区域的内容语义转成**偏移先验**，用于校准多尺度融合特征。
 
+## 方法概览
+
+![CGF framework](docs/images/framework.png)
+
+*图 1：CGF 整体结构。蓝色框为局部窗口交叉注意力（LWCA），灰色框为边缘补偿支路，绿色框为预融合增强（PFE），黄色框为内容偏移补偿（COC）。*
+
+## 可视化结果
+
+**PFE / COC 的中间结果**：第 3、4 列分别是 PFE 对 RGB 与 IR 的残差增强，第 5 列是 COC 注入 FPN 的特征——弱对齐目标在最后一张图上呈现高激活。
+
+![PFE/COC visualization](docs/images/vis_pfe_coc.jpg)
+
+**FLIR-aligned 检测结果对比**（基线 vs. CGF）：
+
+![FLIR detection comparison](docs/images/vis_flir.jpg)
+
+**LLVIP 检测结果对比**（基线 vs. CGF）：
+
+![LLVIP detection comparison](docs/images/vis_llvip.jpg)
+
+**区域边长 s 的消融**（精度 / FLOPs / 延迟）：
+
+![region size ablation](docs/images/fig_region_ablation.jpg)
+
 ---
 
 ## 目录结构
