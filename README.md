@@ -141,8 +141,17 @@ python tools/analysis/run_compare.py --limit 50 --out-dir /tmp/try   # 先小规
 | **CGF（ours）** | LLVIP | `cgf_llvip.pth` | 176.4 MB | `218c8ecf50ed4ce3467444c086438e556cecad5aa23842676307c51e9b54ff32` |
 | Baseline（GM-DETR 复现） | LLVIP | `baseline_llvip.pth` | 172.3 MB | `e5465895eeb563211a1eee07ea466eca4e47cd609a6704cb9e4e037a15d0e2b6` |
 
-> 权重本体约 170 MB，**不进入 git 仓库**，发布在 **Releases**。
+> **下载地址：** <https://github.com/PaKaYi932/CGF/releases/tag/v1.0>
+>
+> - **必下**：`cgf_flir.pth`、`cgf_llvip.pth` —— 主模型，用于复现表 IV / 表 V 的 CGF 行；
+> - **可选**：`baseline_flir.pth`、`baseline_llvip.pth` —— 我们自行复现的 GM-DETR\* 基线，
+>   便于对齐表中带 `*` 的行；只关心主结果时可不下载。
+>
+> 权重本体约 170 MB，**不进入 git 仓库**（避免仓库历史膨胀），只通过 Releases 分发。
 > 下载后建议核对完整性：`sha256sum cgf_flir.pth`，结果应与上表一致。
+>
+> 部件消融（表 I / 表 II）的各分支权重未随仓库发布；如需复现，使用 `configs/gmdetr/ablation/`
+> 下的配置与 `tools/ablate_*.sh` 训练即可（seed 已在配置中固定为 7）。
 
 ### 用权重复现结果
 
