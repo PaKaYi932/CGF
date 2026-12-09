@@ -71,7 +71,7 @@ aligned targets are strongly activated in the last column.
 │   ├── train_dist.sh     # multi-GPU example (torchrun)
 │   └── analysis/
 │       └── run_compare.py  # per-image comparison of two checkpoints, metrics, figures
-├── docs/                 # design notes; docs/images/ holds the figures above
+├── docs/                 # design notes; docs/images/ figures, docs/annotations/ example JSONs
 ├── env/                  # environment.yml and requirements.txt
 ├── LICENSE               # Apache-2.0
 └── README.md
@@ -129,6 +129,59 @@ datasets/align_flir/
 - Expected layout: `datasets/LLVIP/`, same structure as above.
 
 The paths live in `img_folder` / `ann_file` of `configs/dataset/*.yml` — edit the config, not the code.
+
+## Annotation Conversion
+
+The loader expects **COCO-style JSON** whose category ids follow the **MS-COCO numbering** and whose
+`file_name` points to the **thermal** image. This follows the same convention as GM-DETR.
+
+The conversion matters because the annotation files shipped with FLIR use their own category ids and
+bare file names:
+
+| Item | Raw annotation | Converted (what the loader expects) |
+|---|---|---|
+| category ids | `0=car, 1=person, 2=bicycle` | `1=person, 2=bicycle, 3=car` (MS-COCO ids) |
+| `file_name` | `FLIR_00258.jpeg` | `data_ir/FLIR_00258.jpeg` |
+| `image_id` | string `"FLIR_00258"` | integer |
+
+Why each step is required:
+
+1. **Category renumbering.** With `remap_mscoco_category: True`, every `category_id` is looked up in the
+   **MS-COCO 80-class table** (`mscoco_category2label` in `src/data/coco/coco_dataset.py`) and mapped to
+   a contiguous label `0..N-1`. An id outside that table (such as FLIR's `0`) raises a `KeyError`, so the
+   ids must be renumbered to their MS-COCO equivalents.
+2. **Thermal-first file naming.** The dataloader reads `file_name` from the annotation, then derives the
+   visible image by string substitution: `data_ir` → `data_rgb` (and `PreviewData` → `RGB`) —
+   see `CocoXDetection._load_image_X`. One annotation file per split therefore covers both modalities.
+3. **Box format.** Boxes are COCO `[x, y, w, h]`; inside the loader they become `xyxy`, are clipped to
+   the image, and degenerate boxes (`w<=0` or `h<=0`) as well as `iscrowd=1` instances are dropped.
+
+Minimal schema (complete files under [`docs/annotations/`](docs/annotations/)):
+
+```json
+{
+  "images": [{"file_name": "data_ir/FLIR_00258.jpeg", "height": 512.0, "width": 640.0, "id": 0}],
+  "annotations": [{"area": 3657.0, "iscrowd": 0, "bbox": [365.0, 222.0, 69.0, 53.0],
+                   "category_id": 3, "ignore": 0, "image_id": 0, "id": 1}],
+  "categories": [{"supercategory": "none", "id": 1, "name": "person"},
+                 {"supercategory": "none", "id": 2, "name": "bicycle"},
+                 {"supercategory": "none", "id": 3, "name": "car"}]
+}
+```
+
+- **FLIR-aligned**: 3 classes, use `train_converted.json` / `test_converted.json`.
+- **LLVIP**: 1 class (`person` = 1), use `train_ir.json` / `val_ir.json`.
+
+Sanity check before training:
+
+```bash
+python - <<'EOF'
+import json
+d = json.load(open('datasets/align_flir/annotations/train_converted.json'))
+print(len(d['images']), 'images,', len(d['annotations']), 'boxes')
+print([(c['id'], c['name']) for c in d['categories']])
+EOF
+```
 
 ## Quick Start
 

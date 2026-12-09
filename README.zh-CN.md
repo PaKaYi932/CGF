@@ -56,7 +56,7 @@
 │   ├── train_dist.sh     # torchrun 多卡示例
 │   └── analysis/
 │       └── run_compare.py  # 两个权重的逐图对比、指标统计、对比图生成
-├── docs/                 # 实现细节与机制说明
+├── docs/                 # 机制说明；docs/images/ 放插图，docs/annotations/ 放标注样例
 ├── env/                  # environment.yml / requirements*.txt
 ├── LICENSE               # Apache-2.0
 └── README.md
@@ -111,6 +111,57 @@ datasets/align_flir/
 - 期望目录：`datasets/LLVIP/`，结构与上者一致。
 
 数据路径在 `configs/dataset/*.yml` 的 `img_folder` / `ann_file` 中配置，改这里即可，**不要改代码**。
+
+## 标注转换
+
+数据加载器要求 **COCO 风格 JSON**，且 `category_id` 遵循 **MS-COCO 编号**、`file_name` 指向**热红外**图像。
+这一约定与 GM-DETR 一致。
+
+FLIR 随附的标注使用它自己的类别编号与裸文件名，因此需要做一次转换：
+
+| 项目 | 转换前 | 转换后（加载器要求） |
+|---|---|---|
+| 类别 id | `0=car, 1=person, 2=bicycle` | `1=person, 2=bicycle, 3=car`（MS-COCO 编号） |
+| `file_name` | `FLIR_00258.jpeg` | `data_ir/FLIR_00258.jpeg` |
+| `image_id` | 字符串 `"FLIR_00258"` | 整数 |
+
+三步各自的必要性：
+
+1. **类别重编号**：开启 `remap_mscoco_category: True` 后，每个 `category_id` 都会在 **MS-COCO 80 类表**
+   （`src/data/coco/coco_dataset.py` 中的 `mscoco_category2label`）中查表，映射为 `0..N-1` 的连续标签。
+   表中不存在的 id（如 FLIR 的 `0`）会直接抛 `KeyError`，所以必须先改成 MS-COCO 编号。
+2. **热红外优先命名**：加载器读取标注里的 `file_name` 后，通过字符串替换得到可见光图——
+   `data_ir` → `data_rgb`（以及 `PreviewData` → `RGB`），见 `CocoXDetection._load_image_X`。
+   因此**每个划分只需一份标注**即可同时覆盖两个模态。
+3. **框格式**：标注为 COCO 的 `[x, y, w, h]`；加载时转成 `xyxy` 并裁剪到图像边界，
+   `w<=0` 或 `h<=0` 的退化框与 `iscrowd=1` 的实例会被丢弃。
+
+最小结构示例（完整文件见 [`docs/annotations/`](docs/annotations/)）：
+
+```json
+{
+  "images": [{"file_name": "data_ir/FLIR_00258.jpeg", "height": 512.0, "width": 640.0, "id": 0}],
+  "annotations": [{"area": 3657.0, "iscrowd": 0, "bbox": [365.0, 222.0, 69.0, 53.0],
+                   "category_id": 3, "ignore": 0, "image_id": 0, "id": 1}],
+  "categories": [{"supercategory": "none", "id": 1, "name": "person"},
+                 {"supercategory": "none", "id": 2, "name": "bicycle"},
+                 {"supercategory": "none", "id": 3, "name": "car"}]
+}
+```
+
+- **FLIR-aligned**：3 类，使用 `train_converted.json` / `test_converted.json`；
+- **LLVIP**：1 类（`person`=1），使用 `train_ir.json` / `val_ir.json`。
+
+训练前建议先做一次体检：
+
+```bash
+python - <<'EOF'
+import json
+d = json.load(open('datasets/align_flir/annotations/train_converted.json'))
+print(len(d['images']), 'images,', len(d['annotations']), 'boxes')
+print([(c['id'], c['name']) for c in d['categories']])
+EOF
+```
 
 ## 快速开始
 
