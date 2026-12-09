@@ -1,0 +1,33 @@
+task: detection
+
+num_classes: 3
+remap_mscoco_category: True
+
+train_dataloader: 
+  type: DataLoader
+  dataset: 
+    type: CocoXDetection
+    img_folder: ./datasets/align_flir/images
+    ann_file: ./datasets/align_flir/annotations/train_converted.json
+    transforms:
+      type: Compose
+      ops: ~
+  shuffle: True
+  batch_size: 4
+  num_workers: 4
+  drop_last: True 
+
+val_dataloader:
+  type: DataLoader
+  dataset: 
+    type: CocoXDetection
+    img_folder: ./datasets/align_flir/images
+    ann_file: ./datasets/align_flir/annotations/test_converted.json
+    transforms:
+      type: Compose
+      ops: ~ 
+
+  shuffle: False
+  batch_size: 4
+  num_workers: 4
+  drop_last: False

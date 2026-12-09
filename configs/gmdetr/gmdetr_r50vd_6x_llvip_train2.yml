@@ -1,0 +1,17 @@
+__include__: [
+  # 必须使用第二阶段的数据配置文件！
+  '../dataset/llvip_X_ir_detection_train2.yml',
+  '../runtime.yml',
+  './include/dataloader_X.yml',
+  './include/optimizer.yml',
+  './include/rtdetr_r50vd_X.yml',
+]
+
+train_dataloader:
+  batch_size: 2
+  num_workers: 2
+
+#optimizer:
+#  lr: 0.00005
+
+output_dir: ./output/gmdetr_r50vd_6x_llvip_train2

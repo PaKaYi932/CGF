@@ -1,0 +1,9 @@
+# 1 轮冒烟：只验证多卡链路（DDP + eval gather + 存档），产物写 /tmp，不污染 output/
+__include__: [
+  './gmdetr_r50vd_6x_llvip_train3_8gpu.yml',
+]
+
+epoches: 1
+checkpoint_step: 1
+log_step: 20
+output_dir: /tmp/_smoke_gmdetr_llvip_8gpu

@@ -1,0 +1,99 @@
+task: detection
+
+# =============================================================================
+#  GM-DETR 第三阶段实验：融合前对齐
+#
+#  ★ 当前：骨干内截流 + 双模态取窗 + 逐轴缩放（apply=scalecrop）
+#    · 在骨干 C3 输出处（PResNetX.forward 的 align_fn 钩子）做【一次】对齐：
+#      位移来自【大区域(粗轮 rp)】，x/y 缩放来自【小区域(细轮 rp/2)】拟合出的场斜率 s；
+#      两模态各自取窗 + resize 回原尺寸（纯取窗+resize：无 grid_sample、无填充、无黑边）：
+#        Lr = (1−s)·Li，or = (1−s)·oi − k + s·a（a = 锚点），窗必在画面内 ⇒ 永不填充；
+#      s=0 时退化为 cropwin 同解（oi=k, or=0, Li=Lr=S−|k|）。
+#    · 合成侧监督：取窗时 RGB 边长相对 IR 随机 ±(1~2) 格（ctm_scale_cells）⇒ s = 1 − A/B；
+#      真值场 k(c) = k0 + s·(c − c0) 由窗几何算出（hybrid_encoder 2.7），
+#      逐区域损失按【该场】求真值（不再是把"全图同一位移"广播到所有区域）。
+#    · 深 stage（C4/C5）由对齐后的 C3 继续下采样 ⇒ 整条金字塔在同一帧里。
+#    · 因为 IR 也被裁，输出帧 = IR 窗帧 ⇒ 训练时检测标签做【逐轴】仿射
+#      c′=(c−o_ir/S)·gx、w′=w·gx（gy 同理；rtdetr.py，插在 decoder 之前，去噪要用 GT）；
+#      评估时预测框反变换回原帧（evaluateX / tools/test.py，同式逐轴）。
+#    · ctm_align_levels 在本模式下【被忽略】（只在 C3 施加一次）。
+#    · ctm_ir_fixed=True 时 RGB 取窗越界处【补零】，ctm_align_pad 只对 apply=warp 生效。
+#    · 自查：tools/check_scalecrop_geom.py（10/10 PASS）、tools/check_region_field_gt.py
+#
+#  旧方案（对照；设 ctm_align_in_backbone=False + apply=warp 即复现）：
+#    · 只对 RGB 做分数位移 warp（grid_sample + 黑边填充），IR 逐位不动 ⇒ 标签不用改；
+#    · 代价：越界处造出人造零区（pad=ir 试过，配对短训更差，见 ctm_align_pad 注释）。
+#
+#  两阶段接入（两种模式一致）：前 15 轮（ctm_pretrain_epochs）对齐模块【只观测不介入】，
+#             第 15 轮起（epoch 15 = 第 16 轮）打开融合前对齐；全程不冻结任何参数。
+#
+#  几何沿用 C3 那套（region_px=128 → rp=16 格 → 25 区；幅度 [1,3] 格 = 8~24px；Dmax=3.0）
+#  ★ 标签按 resize 放大倍率换算成【特征层真实位移】（ctm_gt_feature_scale=True）
+# =============================================================================
+
+__include__: [
+  '../dataset/align_flir_X_ir_detection_train2.yml',
+  '../runtime.yml',
+  './include/dataloader_X.yml',
+  './include/optimizer.yml',
+  './include/rtdetr_r50vd_X.yml',
+]
+
+train_dataloader:
+  batch_size: 2
+  num_workers: 2
+
+optimizer:
+  lr: 0.00005
+
+# ★ 对齐接入时机：前 15 轮只观测不介入，第 15 轮起接入融合前的 C3
+#   （不是冻结参数！其它模块全程照常训练）
+ctm_pretrain_epochs: 40          # ★ 解析解（GT 边）覆盖 epoch 0..39；第 40 轮起交回 readout
+
+output_dir: ./output/gmdetr_r50vd_6x_align_flir_X_train3_restore_nomask
+                                                                 #   （否则从零开跑会覆盖它们，无法做有/无 masked BN 的对比）
+
+EfficientFusionEncoder:
+  ctm_level: 0                   # C3（stride 8）
+  ctm_align_before_fuse: True    # 初始 True；fitX 会按 ctm_pretrain_epochs 在前 15 轮置 False
+  ctm_align_levels: [0]          # ★ 只对齐 C3（骨干内截流模式下本项【被忽略】：只在 C3 施加一次）
+                                 #   历史对照：写 [0,1] = 额外把 C4 也 warp，实测只增加全图扰动、
+                                 #   带内收益 ≈0 且性能更低（工具 §7n-2 三模式对比）
+  ctm_align_pad: zeros           # 【仅 apply=warp 生效】irfix 的越界填充写死为 0（见上一条注释）；
+                                 #   仅 apply=warp（旧方案）时有效：zeros=黑边（默认）/ border=复制边缘
+                                 #   / ir=用同位置 IR 特征填（已试过，配对短训实测更差 ⇒ 回退，代码保留）
+  ctm_align_detach_grid: False   # ★ 是否切断"检测损失 → 对齐模块"的梯度
+                                 #   False（默认）= 不切断：检测损失以 ~3~5% 的权重一起微调位移
+                                 #   True          = 切断：对齐模块只由位移标签驱动
+                                 #   实测（train3）：切断后 AP50 0.8225→0.8112、AP75 0.4292→0.4056，
+                                 #   且对齐自身 disp_err 3.59→5.21 px，逐 epoch 全程更低 ⇒ 默认不切断
+  ctm_align_in_backbone: True   # ★ 骨干内截流：C3 输出后立刻对齐，深 stage 由对齐后的 C3 派生
+  ctm_align_apply_in: encoder_c3 # ★ 只对齐 C3：读数/损失照旧，但施加只作用于 RGB C3 分支；
+                                  #   C4/C5 由【未对齐】的 C3 派生（深 stage 不受对齐影响）
+                                 #   True ⇒ encoder 侧不再 warp（同一位移不会施加两次）
+  ctm_align_apply: scalecrop     # ★ 骨干内对齐怎么施加：
+                                 #   scalecrop = 大区域(粗轮)给位移、小区域(细轮)给 x/y 缩放；
+                                 #               两模态各自取窗 + resize（无填充）；输出帧 = IR 窗帧
+                                 #               ⇒ 标签按 (o_ir, Lx/Ly)【逐轴】仿射（rtdetr.py 已实现），
+                                 #               评估走 cropwin_inverse_boxes（已逐轴）
+                                 #   cropwin = 双模态【等长】裁窗+resize（旧；纯平移，修不了尺度）
+                                 #   warp    = 只 warp RGB（黑边）；IR 不动 ⇒ 标签不用改（更旧）
+  # ---- scalecrop 专用 ----
+  ctm_scale_cells: [2, 4]        # ★ 合成尺度差：RGB 窗边长相对 IR 随机 ±(2~4) 格（逐轴独立、符号随机）
+  ctm_scale_cells_end: [2, 3]    #   退火目标（纯四边下不能再砍小，否则信噪比 <1）
+  ctm_scale_anneal_epochs: 60    #   过渡轮数（拉长，保持边信号强度）
+  ctm_scale_max: 0.20            # ★ 由"四边读数"派生出的 s 的夹紧上限（施加用 g = 1/(1−s)）
+  ctm_ir_fixed: True
+  ctm_masked_bn: False             # ★ A/B 实验：掩码关
+                                  #   训练态生效；eval 态自动退化为普通 BN。
+  ctm_align_gt_pretrain: True     # ★ epoch 0..14（只观测阶段）用【解析 GT 边】施加对齐：
+                                  #   检测器从第 0 轮起只看到已对齐的配对，readout 监督照旧；
+                                  #   epoch 15 起（ctm_align_before_fuse=True）自动交回 readout。            # ★ IR 完全不动，只给 RGB 取窗 + 补黑边（输出帧 = IR 帧）
+  # 注：四边方案已取代旧的一套（缩放锚点 / 冻结判据 / 读法A规则 / 连续比例型边长差）⇒ 对应键已删除。
+  #     现在缩放的来源只有一条链：合成 B=A±Δ ⇒ 真值四边 ⇒ loss_ctm_edge ⇒ edge_readout 派生 k=Δ_L、s=(Δ_R−Δ_L)/S
+  ctm_gt_feature_scale: True     # 标签按 resize 放大倍率换算成【特征层真实位移】
+  # 下面这些沿用 include 里 C3 的取值，写在这儿只是为了看得见（值没变）
+  ctm_region_px: 128             # 16 格 @stride8 → G=5 → 25 区
+  ctm_shift_cells: [1, 3]        # 合成错位 8~24 px（C3 的 1~3 格）
+  ctm_shift_dmax: 3.0            # 归一化标度（格）：整体偏移 ≤3.25 格 ⇒ 3.0 够用
+  ctm_detach_feat: True          # 对齐损失不回传骨干（保证对齐不干扰检测特征）

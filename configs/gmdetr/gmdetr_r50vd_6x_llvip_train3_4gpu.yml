@@ -1,0 +1,59 @@
+# =============================================================================
+#  LLVIP train3 的 4 卡版本 —— 8 卡版的"等效 batch 减半"版本
+#
+#  与 gmdetr_r50vd_6x_llvip_train3_8gpu.yml 只有三处不同：
+#    · 等效 batch 64 → 32（仍是【每卡 8 张】，4 卡 × 8）
+#    · lr 按线性缩放减半：head 4e-4 → 2e-4，backbone 8e-5 → 4e-5（仍保持 1:5）
+#    · 独立 output_dir —— ★ 绝对不要和 8 卡 run 共用目录：会互相覆盖
+#      log.txt / checkpoint.pth / checkpointXXXX.pth / best.pth，
+#      而且 log.txt 会把两次 run 混成一条曲线
+#
+#  为什么每卡不改成 16 张（凑回等效 64）：
+#    实测 bs8/卡 占 17.2 GB（32 GB 的 5090），bs16 的激活近翻倍 ⇒ 约 33 GB，必 OOM。
+#    bs4/卡 × 4 = 16 更小，没意义。所以 4 卡就是 eff-32。
+#
+#  规模预期（由 8 卡实测 0.87 s/it 外推；per-card batch 不变 ⇒ 单步成本基本不变）：
+#    375 iter/epoch（floor(12025/32)，drop_last）  ≈ 5.3 min/epoch
+#    120 轮 ≈ 11 h（8 卡为 188 iter/epoch ≈ 2:45/epoch ≈ 5.5 h）
+#    显存仍是 17.2 GB/卡（per-card batch 没变）
+#
+#  用法：
+#    GPU_IDS=0,1,2,3 ./tools/train_llvip_8gpu.sh train
+#    （启动器按 GPU_IDS 的个数自动算 --nproc_per_node，脚本名里的 8gpu 只是历史名）
+# =============================================================================
+__include__: [
+  './gmdetr_r50vd_6x_llvip_train3_8gpu.yml',
+]
+
+# sync_bn: True 从 8 卡版继承（4 卡同样有效，BN 等效样本数 32）
+
+train_dataloader:
+  batch_size: 8          # 每卡不变——显存由 per-card batch 决定
+  num_workers: 6
+
+val_dataloader:
+  batch_size: 8
+  num_workers: 6
+
+# eff-batch 32：head 2e-4，backbone 4e-5（比例 1:5；与 8 卡版同一条线性缩放规则）
+optimizer:
+  lr: 0.0002
+  params:
+    - params: 'backbone'
+      lr: 0.00004
+    - params: '^(?=.*encoder(?=.*bias|.*norm.*weight)).*$'
+      weight_decay: 0.
+    - params: '^(?=.*decoder(?=.*bias|.*norm.*weight)).*$'
+      weight_decay: 0.
+
+epoches: 120
+# 单个 ckpt 约 738 MB；每 5 轮一次 ⇒ 24 个 ≈ 17.7 GB（轮数不变 ⇒ 与 8 卡版同量）
+checkpoint_step: 5
+log_step: 20
+
+# EMA：4 卡的总步数翻倍（375×120 ≈ 45k，8 卡 ≈ 22.5k），
+# warmups 同比放大到 1000，让"平滑窗口 ≈ 全程"这个性质与 8 卡版同量纲
+ema:
+  warmups: 1000
+
+output_dir: ./output/gmdetr_r50vd_6x_llvip_train3_4gpu

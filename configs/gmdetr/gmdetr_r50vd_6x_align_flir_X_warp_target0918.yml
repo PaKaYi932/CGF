@@ -1,0 +1,58 @@
+task: detection
+
+# =============================================================================
+#  ★ 恢复版：回到"只预测整体位移（warp）"那套 —— 对应历史上 AP75=0.4315 的做法
+#
+#  与当前主线的区别（只有两处是"范式"，其余键留着但本模式不生效）：
+#    1) 施加方式：ctm_align_in_backbone=False + ctm_align_apply=warp
+#       ⇒ 只在 encoder 的 C3 处 warp 一次（不注册骨干钩子），只动 RGB、IR 逐位不动；
+#       ⇒ 标签不做逐轴仿射、评估不做反变换（rtdetr.py 的仿射需要 _ctm_crop_win/align_fn）；
+#       ⇒ 合成的"窗长差/尺度差"被自动关掉（rtdetr.py 里该分支只对 scalecrop 生效）。
+#    2) 监督：ctm_loss_weights 把位移回归切回主损失（引擎默认现在是纯四边 edge=1.0,
+#       disp=0.0 —— 不改这一项的话 warp 仍旧是四边损失在驱动）。
+#
+#  几何沿用 C3 那套：region_px=128 → rp=16 格 → 25 区；幅度 [1,3] 格 = 8~24px；Dmax=3.0
+#   ★ 权重没了（那轮 ckpt 已删）⇒ 这条配置需要从头重训。
+#
+#  对齐接入时机：前 15 轮只观测不介入，epoch 15（第 16 轮）起接入融合前的 C3。
+#    （epoches=72 ⇒ 阶段1 = epoch 0..14，阶段2 = 15..71，共 57 轮联合训练）
+#    ★ 15 与 09-18 那版（AP75=0.4315）的取值一致。
+# =============================================================================
+
+__include__: [
+  '../dataset/align_flir_X_ir_detection_train2.yml',
+  '../runtime.yml',
+  './include/dataloader_X.yml',
+  './include/optimizer.yml',
+  './include/rtdetr_r50vd_X.yml',
+]
+
+train_dataloader:
+  batch_size: 2
+  num_workers: 2
+
+optimizer:
+  lr: 0.00005
+
+# ★ 随机种子：固定初始化 / 数据顺序 / 合成错位，使重复实验可比
+#   （训练入口在【建模型之前】读它；命令行 --seed 可覆盖）
+seed: 0
+deterministic: false
+
+ctm_pretrain_epochs: 15          # ★ 对齐接入时机：epoch 0..14 只观测，epoch 15 起接入
+
+# ★ CTM 损失权重：恢复"位移回归"为主监督（引擎默认会被这份覆盖）
+output_dir: ./output/gmdetr_r50vd_6x_align_flir_X_warp_target0918
+
+EfficientFusionEncoder:
+  use_ctm: True
+  ctm_type: cropalign
+  ctm_level: 0
+  ctm_align_before_fuse: True
+  ctm_align_levels: [0]
+  ctm_align_pad: zeros
+  ctm_gt_feature_scale: True
+  ctm_region_px: 128
+  ctm_shift_cells: [1, 3]
+  ctm_shift_dmax: 3.0
+  ctm_detach_feat: True

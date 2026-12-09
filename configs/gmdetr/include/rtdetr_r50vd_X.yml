@@ -1,0 +1,109 @@
+task: detection
+
+model: RTDETRX
+criterion: SetCriterion
+postprocessor: RTDETRPostProcessor
+
+
+RTDETRX:
+  backbone: PResNetX
+  encoder: EfficientFusionEncoder
+  decoder: RTDETRTransformer
+  multi_scale: [480, 512, 544, 576, 608, 640, 640, 640, 672, 704, 736, 768, 800]
+
+PResNetX:
+  depth: 50
+  variant: d
+  freeze_at: 0
+  return_idx: [1, 2, 3]
+  num_stages: 4
+  freeze_norm: True
+  pretrained: True
+
+EfficientFusionEncoder:
+  in_channels: [512, 1024, 2048]
+  feat_strides: [8, 16, 32]
+
+  # intra
+  hidden_dim: 256
+  use_encoder_idx: [2]
+  num_encoder_layers: 1
+  nhead: 8
+  dim_feedforward: 1024
+  dropout: 0.
+  enc_act: 'gelu'
+  pe_temperature: 10000
+
+  # ctm 对齐判定单元：CTM 只输出"是否对齐"的逐步 logits，不预测偏移、不改动特征
+  use_ctm: True
+  ctm_level: 0                   # CTM 读哪一层特征：0=C3(s8) 1=C4(s16) 2=C5(s32)；C3 时 8px 错位=1 格
+                                 # ★ C3 按 2x2 切成 4 块，每块按一个 C4 处理（1600 token/块）
+  ctm_pe: custom-rotational                   # CTM 位置编码（两模态共用同一坐标码）：none 会让 ±d 平移的 token 值多重集相同
+                                 # → 注意力读数置换不变 → 位移方向不可读；必须开
+  ctm_iterations: 16             # 内部迭代 16 步（"思考"步数），每步读出双头 3 类方向 logit
+  ctm_synch_size: 64             # 同步表征维度（out / action 各 64）
+  ctm_type: cropalign            # 'aligner'=旧的同步表征版；'shiftnet'=新的迭代位移估计（当前使用）
+  ctm_rounds: 4                  # cropalign 的迭代轮数：预测位移 → 整数格裁剪对齐 → 下一轮
+  ctm_region_px: 128             # cropalign 的区域边长（像素）：128 @stride8 = 16x16 格（首轮 G=5，共 25 区；
+                                 #   裁剪后网格会随特征图一起变小）
+  ctm_dk: 64                     # cropalign: q/k 投影维度（无 V；每轮在裁剪后的特征上重算）
+  ctm_q_stride: 2                # geomattn: query 抽样步长（2 -> 每区 8x8=64 个 query）
+  ctm_logit_gain: 2.0            # geomattn: 注意力温度（太小 ⇒ 注意力近均匀 ⇒ 读数≈0）
+  ctm_filter_k: 2.5              # geomattn: 跨区域离群过滤 k·MAD
+  ctm_max_step: 20.0             # geomattn: 单轮残差上限（格），垃圾保护
+  ctm_dense_sigma: 0.0           # geomattn: 稠密对应监督高斯宽度（格）
+  ctm_detach_feat: True          # 喂给 CTM 的特征 detach（不让对齐损失回传骨干）
+  ctm_shift_dmax: 3.0            # cropalign: 归一化 [0,1] 的位移标度（格）
+  ctm_cls_thr: 0.5               # geomattn: 纯几何离散化成 6 类 logits 的阈值（格）
+  ctm_points: 64                 # 每块均匀网格取 64 个神经点（8x8），4 块共 256 个
+  ctm_shift_prob: 0.7            # 每轴"有位移"的概率：0.7 → 每轴 0/负/正 = 0.30/0.35/0.35；对角=两轴同时非零(0.49)
+  ctm_shift_cells: [1, 3]        # 合成错位幅度（单位：CTM 输入层的格 = ctm_level 的 stride）
+                                 #   每轴 |d| ∈ [1,3] 格内均匀、符号独立 → 最小1格/最大3格/平均2格
+                                 #   ★ ctm_level=0(C3,stride8) → 8~24px，均值 16px；边距 M = max+1 = 25
+                                 #   （像素幅度比 C4 时减半；想保持原像素幅度就改成 [2, 6]）
+
+  # cross
+  expansion: 1.0
+  depth_mult: 1
+  act: 'silu'
+
+  # eval
+  eval_spatial_size: [640, 640]
+
+
+RTDETRTransformer:
+  feat_channels: [256, 256, 256]
+  feat_strides: [8, 16, 32]
+  hidden_dim: 256
+  num_levels: 3
+
+  num_queries: 300
+
+  num_decoder_layers: 6
+  num_denoising: 100
+  
+  eval_idx: -1
+  eval_spatial_size: [640, 640]
+
+
+use_focal_loss: True
+
+RTDETRPostProcessor:
+  num_top_queries: 300
+
+
+SetCriterion:
+  weight_dict: {loss_vfl: 1, loss_bbox: 5, loss_giou: 2,}
+  losses: ['vfl', 'boxes', ]
+  alpha: 0.75
+  gamma: 2.0
+
+  matcher:
+    type: HungarianMatcher
+    weight_dict: {cost_class: 2, cost_bbox: 5, cost_giou: 2}
+    # use_focal_loss: True 
+    alpha: 0.25
+    gamma: 2.0
+
+
+

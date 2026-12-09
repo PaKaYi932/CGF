@@ -1,0 +1,44 @@
+# ---- 数据与权重（不入库）----
+data/
+datasets/
+*.pth
+*.pt
+*.ckpt
+*.onnx
+*.engine
+
+# ---- 运行产物 ----
+output/
+outputs/
+work_dirs/
+runs/
+wandb/
+results/
+logs/
+demo_out/
+*_out/
+feature_trace/
+*_Results/
+*_rusult_store/
+*.log
+
+# ---- 编辑器备份 / 临时文件（本仓库历史遗留较多）----
+*.bak*
+*.retired*
+*~
+*.swp
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+.DS_Store
+# 第三方 PDF 与 Windows 元数据
+*.pdf
+*:Zone.Identifier*

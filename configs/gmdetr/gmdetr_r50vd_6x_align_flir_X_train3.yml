@@ -1,0 +1,142 @@
+task: detection
+
+# =============================================================================
+#  GM-DETR 第三阶段实验（LLVIP 版）：融合前对齐【只动 RGB、不动 IR】，且只对齐 C3
+#
+#  本文件 = configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3.yml 的 LLVIP 移植：
+#  ctm 几何 / 损失 / 调制全部照抄 flir 的取值，只把数据集与输出目录换掉，
+#  保证 LLVIP 与 FLIR 的结果是同一套超参下的对照。
+#
+#  数据集：LLVIP（1 类 person；train 12025 / val 3463；图像 1280x1024）
+#    img_folder = ./datasets/LLVIP/images
+#      ├─ data_ir/     ← CocoXDetection 读第一模态（json 里的 file_name）
+#      └─ data_rgb/    ← 代码内部把 'data_ir' 替换成 'data_rgb' 取第二模态
+#    ann_file   = ./datasets/LLVIP/annotations/{train,val}_ir.json
+#    ★ IR 与 RGB 的同名文件必须成对存在（已核对 15488/15488 完全配对）
+#    ★ 输入统一 Resize 到 640×640（见 include/dataloader_X.yml），
+#      所以 ctm_shift_cells 的像素含义与 flir 版完全一致（格 × stride 8）。
+#
+#  V-A 注入方式（ctm_align_before_fuse=True 时）：
+#    · 只对 RGB 做分数位移 warp（grid_sample + 黑边填充），把 RGB 对齐到 IR 的坐标系；
+#    · IR 逐位不动 ⇒ 检测标签锚在 IR 窗上，
+#      所以【检测标签、锚框、尺度先验全部不用改】，也不会丢任何目标；
+#    · 只平移内容、不裁剪不缩放 ⇒ 语义不丢、有效步长不变；
+#    · 只对齐 ctm_align_levels 指定的层（[0] = 只 C3），其它层原样。
+#
+#  两阶段接入：前 N 轮（ctm_pretrain_epochs）对齐模块【只观测不介入】，
+#             第 N 轮起打开融合前对齐；全程不冻结任何参数。
+#    ★ 本文件与 flir 的 train3 逐位一致：ctm_pretrain_epochs=-1（不接管）
+#      + ctm_align_before_fuse=False ⇒ 本 run 不做几何 warp（region 模式下
+#      FiLM / A2 上下文照常生效），是"对齐关闭"的对照臂。
+#      想打开融合前对齐：把 ctm_pretrain_epochs 改成 15，并把
+#      ctm_align_before_fuse 置 True（两者要配对，否则 -1 会一直是 False）。
+#
+#  几何沿用 C3 那套（region_px=32 → 16 格 → G=5 → 25 区；幅度 [0.5,2] 格；Dmax=2）
+#  ★ 标签按 resize 放大倍率换算成【特征层真实位移】（ctm_gt_feature_scale=True）
+# =============================================================================
+
+__include__: [
+  '../dataset/align_flir_X_ir_detection_train2.yml',
+  '../runtime.yml',
+  './include/dataloader_X.yml',
+  './include/optimizer.yml',
+  './include/rtdetr_r50vd_X.yml',
+]
+
+train_dataloader:
+  batch_size: 2
+  num_workers: 2
+
+optimizer:
+  lr: 0.00005
+
+# ★ 随机种子：训练入口在建模型之前读它（含模型初始化 / 数据顺序 / 合成错位）
+#   命令行 --seed 可覆盖；想跑完全不同的一轮就换个数
+seed: 7
+# deterministic: True          # 打开 cudnn 确定性算法（更慢，一般不需要）
+
+# ★ 对齐接入时机：-1 = 不接管，全程按 ctm_align_before_fuse（当前 False）
+#                 0 或正数 N = 前 N 轮不 warp、第 N 轮起施加 warp
+ctm_pretrain_epochs: -1
+
+output_dir: ./output/gmdetr_r50vd_6x_align_flir_X_train3
+
+EfficientFusionEncoder:
+  ctm_rounds: 1                  # ← 写这一行即可（不写 = 4）
+  ctm_level: 0                   # C3（stride 8）
+  use_ctm: True                  # ★ CTM 对齐分支总开关：关掉则不建 ctm_aligner / ctm_proj /
+                                 #   调制器，默认也不再合成 RGB 错位 ⇒ 纯双分支融合基线
+                                 #   ★ 必须写在本块内；写在 yml 顶层不会传给构造器
+  ctm_synth_shift: False         # ★ 合成错位开关（与 use_ctm 解耦）：
+                                 #   auto（默认）= 跟随 use_ctm：开则合成、关则不合
+                                 #   on  = 强制合成（use_ctm=False 时 = 只抖动不补偿的对照臂）
+                                 #   off = 不合成（use_ctm=True 时对齐头没有位移监督，慎用）
+  ctm_align_before_fuse: False   # ★ 只控制【几何 warp + 门控】；region 模式下 FiLM 与 A2 上下文始终生效。
+                                 #   实际值由 fitX 按 ctm_pretrain_epochs 每轮覆盖
+  ctm_align_levels: [0]          # 只对齐 C3
+  ctm_mod_levels: [0, 1]         # ★ 调制施加到 C3 + C4（C4 只做 FiLM：无门控、无 warp）
+  ctm_mod_signals: [dx, dy]      # ★ 对齐信号子集：示例 [dx,dy] / full / []
+                                 #   全量 = [dx, dy, lam1, lam2, agree, lam]
+                                 #   无信号 = []（FiLM 恒等、无门控，只按几何流场硬 warp）
+  ctm_use_film: False            # ★ 全局 FiLM 开关（region 模式、两条支路）：
+                                 #   True  = (γ,β)=MLP(对齐条件)，x ← γ·x+β（起始≈恒等）
+                                 #   False = 不建 FiLM 参数、x 原样返回（可单关 FiLM 而保留门控 r）
+  ctm_align_pad: zeros           # 移出画面的一侧补黑边（border = 复制边缘，可做对照）
+  ctm_inject_round: last         # ★ 注入取【最后一轮】读数（first 误差 ~19px）
+  ctm_align_warp_rgb: False      # ★ 用【区域流场】硬 warp RGB 进 IR 坐标系（IR 不动）
+  ctm_fuse_ctx: False            # ★ A2：对齐状态(7ch) → GN → 1×1(→32) → SiLU →
+                                 #   concat 进 FPN/PAN 三路融合（逐层各一个）
+                                 #   ★ 打开会改融合块输入通道，必须从零训练
+  ctm_fuse_ctx_ch: 32            #   该上下文通道数
+  ctm_fuse_ctx_levels: [0]       # ★ A2 注入到哪几个尺度：null = 全部；[0] = 只 C3；[0,1] = C3+C4
+  ctm_xfer_enhance: true         # ★ 用 a@V 在融合前增强各模态：
+                                 #   rgb' = conv([rgb, rgb<-ir])，ir' = conv([ir, ir<-rgb])
+  # ---- C3 跨模态偏置项：默认 fpn（= FPN 的第四路输入）----
+  ctm_c3_residual: true          # ★ 是否建 C3 偏置项 δ（u1/u2 三段式，见下）
+  ctm_c3_inject: fpn             # ★ 注入位置（前向 2.9 / 3.5 节）：
+                                 #   δ 的构造【三种口径完全相同】，u1/u2 都保留：
+                                 #     u1 = 1×1([RGB←IR 内容, IR 本位置内容]) → C
+                                 #     u2 = 1×1([IR←RGB 内容, RGB 本位置内容]) → C
+                                 #     δ  = 1×1([u1, u2])                      → C   ← 偏置项
+                                 #   fpn     = δ 直接作为 FPN 三路 concat 的【第四路】输入（推荐）
+                                 #             ★ 不再做 fuse=1×1([proj(z0), δ])：用多少 δ 由该级
+                                 #               CSP 块按通道自己学；δ 末层零初始化（起点=三路基线）
+                                 #             ★ 会给 C3 那一级的 fpn_block 加 hidden_dim 个输入通道
+                                 #   encoder = 旧口径：再做 fuse=1×1([C3, δ]) → C3
+                                 #             （FPN 输出之后、input_proj 之前）
+                                 #   decoder = 旧口径：同上，但交给 decoder 在 input_proj（1×1+BN）之后
+                                 #   ★ 三种口径的通道预算不同 ⇒ 切换必须从零训练
+  ctm_partition2: true           #   半区偏移网格（xfer 每方向 dv→2dv）
+  ctm_xfer_enh_levels: [0]       # ★ 增强作用层：只 C3（a@V 只在 C3 有全分辨率）
+  ctm_fuse_src: a2               # ★ 融合上下文来源：a2 = 标量对齐状态（dx/dy/|d|/λ1/λ2/agree/λ）
+                                 #                   attn = 跨模态 a@V 的对应内容
+  ctm_fuse_attn_dv: 64           #   attn 模式：V 的维度（每方向；合计 2×dv 进融合）
+  ctm_attn_heads: 8              # ★ CTM 跨模态注意力头数（d_k=64 ⇒ 8 头 × 8 维）
+  ctm_detach_backbone: True      # ★ False = 对齐/v 分支的梯度可回传骨干；True = 解耦
+  ctm_disp_loss_weight: 0        # ★ 所有位移损失的总倍率（1.0 保持原样）
+  ctm_disp_loss_stop: -1         # ★ 从第几轮起停止位移损失（-1 = 不停止）
+  ctm_v_reg: 0.0                 # ★ V 正则总权重（0 = 关）
+  ctm_v_reg_edge: 1.0            #   边缘聚集惩罚
+  ctm_v_reg_spread: 0.5          #   空间集中惩罚
+  ctm_v_reg_tau: 4.0             #   允许的集中度（1 = 完全均匀）
+  ctm_v_reg_border: 0.0625       #   边缘带宽度（短边的 6.25%）
+  ctm_fuse_ctx_signals: null     # ★ A2 用哪些量（独立于 ctm_mod_signals）：
+                                 #   null = 跟随 ctm_mod_signals
+  ctm_use_gate: False            # ★ 融合级可靠性门控开关（region 模式、被 warp 的 RGB 支路）
+                                 #   True = r=sigmoid(conv(agree/lam/lam1/lam2))，r 初始≈0.982
+                                 #   False = 不建门控参数，r≡1（与改造前逐位一致）
+  ctm_align_mode: region         # ★ 融合前注入方式：region / crop / warp
+  ctm_crop_skip_unsafe: True     # ★ 合成固定窗会丢/切开目标的样本整个跳过裁剪
+  ctm_gt_feature_scale: True     # 标签按 resize 放大倍率换算成【特征层真实位移】
+  # 下面这些沿用 include 里 C3 的取值，写在这儿只是为了看得见（值没变）
+  ctm_region_px: 128              # 16 格 @stride8 → G=5 → 25 区
+  ctm_shift_cells: [0.5, 2]      # 合成错位（C3 的格数；×8 = 4~16 px）
+  ctm_shift_sched: null          # ★ 取消线性衰减：全程固定用上面的 ctm_shift_cells
+  ctm_shift_dmax: 2              # ★ 归一化标度（格），必须 ≥ 幅度上界
+
+# ---------------------------------------------------------------------------
+# 对齐信号消融（只改 ctm_mod_signals 这一行，重跑即覆盖本 output_dir）
+#   [dx, dy]                         只保留几何位移（当前）
+#   [dx, dy, lam1, lam2, agree, lam] 全量 6 个
+#   []                               不送任何对齐信息（FiLM 恒等、门控全开）
+# ---------------------------------------------------------------------------

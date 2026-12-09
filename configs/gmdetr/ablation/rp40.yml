@@ -1,0 +1,10 @@
+# 自动生成：tools/ablate_region_px.sh（请勿手改）
+# 基准：configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3_8gpu.yml
+# 覆盖：EfficientFusionEncoder.ctm_region_px = 40
+__include__:
+  - '../gmdetr_r50vd_6x_align_flir_X_train3_8gpu.yml'
+
+EfficientFusionEncoder:
+  ctm_region_px: 40
+
+output_dir: ./output/ablation_region_px/rp40

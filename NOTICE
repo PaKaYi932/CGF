@@ -1,0 +1,19 @@
+CGF: Correspondence-Guided Cross-Modal Feature Enhancement and Compensation
+for Weakly Aligned Visible-Infrared Object Detection
+
+Copyright 2026 <TODO: 作者/单位>
+
+This product includes software developed as part of the RT-DETR project
+(https://github.com/lyuwenyu/RT-DETR), Copyright (c) 2023 lyuwenyu,
+licensed under the Apache License, Version 2.0.
+
+It further builds on the fusion encoder design of GM-DETR
+(Xiao et al., CVPR Workshops 2024).
+
+Files in this repository have been substantially modified and extended relative to
+their upstream versions, in particular within `src/nn`, `src/zoo`, `src/data` and
+`tools/`. Per Apache-2.0 clause 4(b), these modifications are recorded in the
+repository history and noted in the file headers where the change is substantial.
+
+The datasets used in the paper (FLIR-aligned, LLVIP) are NOT distributed here and
+remain under the licenses of their respective publishers.

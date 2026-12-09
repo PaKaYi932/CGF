@@ -1,0 +1,18 @@
+__include__: [
+  # 1. 这里的路径必须改成你上一轮写好的 LLVIP 数据集配置文件
+  '../dataset/llvip_X_ir_detection_train1.yml',
+  '../runtime.yml',
+  './include/dataloader_X.yml',
+  './include/optimizer.yml',
+  './include/rtdetr_r50vd_X.yml',
+]
+
+# 2. 强制将 batch_size 压低，防止你的 RTX 4060 Ti 显存溢出
+train_dataloader:
+  batch_size: 2
+  num_workers: 2
+
+
+
+# 3. 设定属于你这次实验的输出文件夹
+output_dir: ./output/gmdetr_r50vd_6x_llvip_train1

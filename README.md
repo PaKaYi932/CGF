@@ -1,0 +1,160 @@
+# CGF: Correspondence-Guided Cross-Modal Feature Enhancement and Compensation
+
+**面向弱对齐可见光—红外目标检测的对应关系引导跨模态特征增强与补偿**
+
+本仓库是论文 *Correspondence-Guided Cross-Modal Feature Enhancement and Compensation for Weakly Aligned Visible–Infrared Object Detection* 的官方实现（基于 [RT-DETR](https://github.com/lyuwenyu/RT-DETR) 与 GM-DETR 融合编码器改造）。
+
+核心思想：不再把两模态间的空间错位当作要"消除"的噪声，而是把它转成可用的先验——
+
+- **LWCA（局部窗口交叉注意力）**：用窗口化替代全局密集交互，并以移位窗口得到的边界特征做**并联边缘补偿**；
+- **PFE（预融合增强）**：用同位内容语义对特征做提纯式增强；
+- **COC（内容偏移补偿）**：把错位区域的内容语义转成**偏移先验**，用于校准多尺度融合特征。
+
+---
+
+## 目录结构
+
+```
+.
+├── configs/
+│   ├── dataset/          # 数据配置（FLIR-aligned / LLVIP，train1/train2 两套划分）
+│   ├── gmdetr/           # 主训练配置 + ablation/ 消融配置
+│   ├── rtdetr/           # 骨干/规模不同的训练配置
+│   └── runtime.yml
+├── src/                  # 模型、数据、优化器、求解器
+├── tools/
+│   ├── train.py          # 训练 / 评测入口（--test-only 即仅评测）
+│   ├── test.py           # 单图推理与合成错位分析（--shift / --scan）
+│   ├── export_onnx.py
+│   ├── demo_pipeline.py
+│   ├── train_dist.sh     # torchrun 多卡示例
+│   └── analysis/
+│       └── run_compare.py  # 两个权重的逐图对比、指标统计、对比图生成
+├── docs/                 # 实现细节与机制说明
+├── env/                  # environment.yml / requirements*.txt
+├── LICENSE               # Apache-2.0
+└── README.md
+```
+
+## 环境
+
+论文实验环境为 conda 虚拟环境 **`gmdetr`**，本仓库的两份依赖清单均由该环境直接导出：
+
+| 组件 | 版本 |
+|---|---|
+| Python | 3.9.23 |
+| PyTorch | 2.7.1+cu128 |
+| torchvision | 0.22.1+cu128 |
+| CUDA | 12.8（cuDNN 9.7.1） |
+| GPU | NVIDIA GeForce RTX 5090 ×4 |
+
+训练配置：FP32、同步 BN、EMA 衰减 0.9999、梯度裁剪 0.1、AdamW、120 epoch。
+
+```bash
+# 方案 A：conda（推荐，与论文环境一致）
+conda env create -f env/environment.yml
+conda activate gmdetr
+
+# 方案 B：pip（同一环境的 pip freeze 快照）
+pip install -r env/requirements.txt
+```
+
+> `env/environment.yml` 由 `conda env export --no-builds -n gmdetr` 导出；`env/requirements.txt` 为同一环境的 `pip freeze`。二者选其一即可。
+> 版本号中的 `+cu128` 表示 CUDA 12.8 编译版，换到其他 GPU 架构时需替换为对应的 PyTorch 轮子。
+
+## 数据准备
+
+本仓库**不分发数据**，请按各数据集许可自行申请与下载。
+
+### 1) FLIR-aligned
+
+- 原始 FLIR ADAS 数据需向 FLIR 申请；**对齐版**由 AR-CNN 提供（Zhang et al., ICCV 2019）。
+- 期望目录：
+
+```
+datasets/align_flir/
+├── annotations/          # 训练/验证标注 json
+├── images/data_rgb/      # 可见光
+├── images/data_ir/       # 热红外
+└── align_labels.json
+```
+
+### 2) LLVIP
+
+- 公开数据集（Jia et al., ICCVW 2021），仅"行人"一类。
+- 期望目录：`datasets/LLVIP/`，结构与上者一致。
+
+数据路径在 `configs/dataset/*.yml` 的 `img_folder` / `ann_file` 中配置，改这里即可，**不要改代码**。
+
+## 快速开始
+
+### 训练（4 卡示例）
+
+```bash
+torchrun --nproc_per_node=4 tools/train.py \
+    -c configs/rtdetr/gmdetr_r50vd_6x_align_flir_X.yml
+```
+
+双卡示例见 `tools/train_dist.sh`。常用参数：
+
+| 参数 | 含义 |
+|---|---|
+| `-c, --config` | 配置文件 |
+| `-r, --resume` | 断点续训 |
+| `-t, --tuning` | 微调（加载权重但不恢复优化器状态） |
+| `--test-only` | 只评测，不训练 |
+| `--amp` | 混合精度 |
+
+### 评测
+
+```bash
+python tools/train.py -c configs/rtdetr/gmdetr_r50vd_6x_align_flir_X.yml \
+    -r /path/to/CGF.pth --test-only
+```
+
+### 单图推理 / 合成错位分析
+
+```bash
+python tools/test.py \
+    -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train2.yml \
+    -r /path/to/CGF.pth \
+    --ir datasets/align_flir/images/data_ir/FLIR_02000.jpeg \
+    --rgb datasets/align_flir/images/data_rgb/FLIR_02000.jpeg \
+    --shift 4,0          # 人为施加 (dx,dy) 像素错位，观察响应
+```
+
+### 权重对比与可视化
+
+```bash
+python tools/analysis/run_compare.py --help
+python tools/analysis/run_compare.py --limit 50 --out-dir /tmp/try   # 先小规模试跑
+```
+
+## 复现论文数字
+
+| 数据集 | 配置 | mAP | mAP₅₀ | mAP₇₅ |
+|---|---|---|---|---|
+| FLIR-aligned | `configs/rtdetr/gmdetr_r50vd_6x_align_flir_X.yml` | 46.7 | 82.7 | 44.7 |
+| LLVIP | `configs/dataset/llvip_X_ir_detection_*.yml` 配套配置 | 68.2 | 97.5 | 78.9 |
+
+> 完整指标见论文表 IV / 表 V。权重与逐图结果见 Releases（TODO: 补链接）。
+
+消融配置在 `configs/gmdetr/ablation/`，对应论文表 I（PFE / COC）与表 II（边缘补偿）。
+
+## 引用
+
+```bibtex
+@article{cgf2026,
+  title   = {Correspondence-Guided Cross-Modal Feature Enhancement and Compensation
+             for Weakly Aligned Visible--Infrared Object Detection},
+  author  = {TODO},
+  journal = {TODO},
+  year    = {2026}
+}
+```
+
+## 许可与致谢
+
+- 本仓库以 **Apache-2.0** 发布，见 [LICENSE](LICENSE)。
+- 代码基于 [RT-DETR](https://github.com/lyuwenyu/RT-DETR)（Apache-2.0）与 GM-DETR 的融合编码器改造，**保留上游版权与许可声明**；修改过的文件在文件头注明。
+- 数据集版权归各数据集发布方所有：FLIR ADAS / FLIR-aligned（AR-CNN）、LLVIP。

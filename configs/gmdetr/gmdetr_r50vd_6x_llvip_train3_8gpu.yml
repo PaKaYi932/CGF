@@ -1,0 +1,64 @@
+# =============================================================================
+#  LLVIP train3 的 8 卡版本（启用 SyncBN）  —— 对应 flir 的
+#  gmdetr_r50vd_6x_align_flir_X_train3_8gpu.yml，只是换了数据集与输出目录
+#
+#  等效 batch = 8 卡 × 8/卡 = 64
+#  lr = 4e-4（head）/ 8e-5（backbone），比例 1:5
+#      ← RT-DETR 官方是 1e-4 @ 等效 16；按线性缩放 4× 正好是 4e-4 @ 64
+#
+#  为什么每卡用 8 而不是 4：SyncBN 的开销是【固定】的（45 个 BN 层各一次全归约，
+#  实测 +0.13 s/iter，与 batch 大小无关）。bs4 时相对开销 +39%，bs8 时约 +20%，
+#  同时 BN 的等效样本数从 32 涨到 64。
+#
+#  本机（8 × RTX 5090 32GB）实测参考（flir，multi_scale / NCCL 2.32.6 / 冻结骨干 BN）：
+#      bs4 + sync_bn  : 0.466 s/it → 69 img/s
+#      bs4 无 sync_bn : 0.335 s/it → 96 img/s
+#
+#  LLVIP 规模（与 flir 不同，排期时注意）：
+#      train 12025 张 / 等效 bs 64 ⇒ 187 iter/epoch（flir 只有 65 ⇒ 别直接套 flir 的步数结论）
+#      120 轮 ≈ 22.4k iter；总 epoch 数按需改（72 轮 ≈ 13.5k iter，也够）
+#
+#  首次使用先冒烟：./tools/train_llvip_8gpu.sh smoke8
+# =============================================================================
+__include__: [
+  './gmdetr_r50vd_6x_llvip_train3.yml',
+]
+
+# ---- 多卡运行时 ----
+sync_bn: True
+#   ↑ encoder/decoder 的 45 个 BatchNorm2d 在 8 卡间合并统计量（等效 64 张图/层）。
+#     骨干是 FrozenBatchNorm2d（freeze_norm: True），本来就不参与同步。
+#     形状安全由 src/zoo/rtdetr/rtdetr.py:_pick_multi_scale 的尺寸广播保证。
+
+train_dataloader:
+  batch_size: 8
+  num_workers: 8
+
+val_dataloader:
+  batch_size: 8
+  num_workers: 8
+
+# eff-batch 64：head 4e-4，backbone 8e-5（比例 1:5；官方 1:10）
+optimizer:
+  lr: 0.0004
+  params:
+    - params: 'backbone'
+      lr: 0.00008
+    - params: '^(?=.*encoder(?=.*bias|.*norm.*weight)).*$'
+      weight_decay: 0.
+    - params: '^(?=.*decoder(?=.*bias|.*norm.*weight)).*$'
+      weight_decay: 0.
+
+# 单个 ckpt 约 730 MB（model + ema + AdamW）；每 5 轮存一次
+# LLVIP 120 轮 ⇒ 24 个 ckpt ≈ 17 GB（/home 还有 6.8T，够）
+checkpoint_step: 5
+log_step: 20
+
+epoches: 120
+
+# EMA：warmups=2000 时 decay 到末轮只有 0.979（几乎等于原始权重，EMA 形同虚设）。
+# 降到 500 后末轮 decay ≈ 0.9999，平滑窗口约 10k 步 ≈ 全程（与 flir 版一致）
+ema:
+  warmups: 500
+
+output_dir: ./output/gmdetr_r50vd_6x_llvip_train3_8gpu

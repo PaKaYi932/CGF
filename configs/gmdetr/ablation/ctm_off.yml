@@ -1,0 +1,9 @@
+# 自动生成：仅用于测量基线成本（关闭整条 CTM 分支）
+# 覆盖 use_ctm: false ⇒ ctm_aligner / ctm_proj / 融合前增强 / C3 偏置全部不构建
+__include__:
+  - '../gmdetr_r50vd_6x_align_flir_X_train3_8gpu.yml'
+
+EfficientFusionEncoder:
+  use_ctm: false
+
+output_dir: ./output/ablation_ctm_off/ctm_off

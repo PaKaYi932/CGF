@@ -1,0 +1,39 @@
+
+use_ema: True
+ema:
+  type: ModelEMA
+  decay: 0.9999
+  warmups: 2000
+
+
+find_unused_parameters: True
+
+epoches: 72
+clip_max_norm: 0.1
+
+optimizer:
+  type: AdamW
+  params:
+    -
+      params: 'backbone'
+      lr: 0.00001
+    -
+      params: '^(?=.*encoder(?=.*bias|.*norm.*weight)).*$'
+      weight_decay: 0.
+    -
+      params: '^(?=.*decoder(?=.*bias|.*norm.*weight)).*$'
+      weight_decay: 0.
+
+  lr: 0.0001
+  betas: [0.9, 0.999]
+  weight_decay: 0.0001
+
+
+lr_scheduler:
+  # ★ 余弦退火 + 线性 warmup（epoch 粒度，每个 epoch 结束 step 一次）
+  #   total_epochs 不用写：YAMLConfig 会自动传进当前配置的 epoches（72 / 120 / ...）
+  type: CosineAnnealingWarmupLR
+  warmup_epochs: 5          # 前 5 轮从 ~0 线性升到满速
+  eta_min_ratio: 0.01       # 末轮 lr = 初始值 × 1%（各组等比，保持 backbone:head = 1:5）
+  # warmup_start_ratio: 0.0 # warmup 起点占比
+

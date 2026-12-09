@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you use this code, please cite the paper below."
+title: "CGF: Correspondence-Guided Cross-Modal Feature Enhancement and Compensation for Weakly Aligned Visible-Infrared Object Detection"
+type: software
+version: 1.0.0
+date-released: "2026-12-09"
+license: Apache-2.0
+repository-code: "https://github.com/TODO/CGF"
+authors:
+  - family-names: "TODO"
+    given-names: "TODO"
+preferred-citation:
+  type: article
+  title: "Correspondence-Guided Cross-Modal Feature Enhancement and Compensation for Weakly Aligned Visible-Infrared Object Detection"
+  year: 2026
+  authors:
+    - family-names: "TODO"
+      given-names: "TODO"
+  journal: "TODO"
+  notes: "Manuscript under review. Update this entry once accepted."
