@@ -1,0 +1,318 @@
+{
+ "seed": "7",
+ "config_path": "./configs/gmdetr/gmdetr_r50vd_6x_llvip_train3_8gpu.yml",
+ "merged_cfg": {
+  "task": "detection",
+  "num_classes": 1,
+  "remap_mscoco_category": true,
+  "train_dataloader": {
+   "type": "DataLoader",
+   "dataset": {
+    "type": "CocoXDetection",
+    "img_folder": "./datasets/LLVIP/images",
+    "ann_file": "./datasets/LLVIP/annotations/train_ir.json",
+    "transforms": {
+     "type": "Compose",
+     "ops": [
+      {
+       "p": 0.5
+      },
+      {
+       "fill": 0
+      },
+      {
+       "p": 0.8
+      },
+      {
+       "min_size": 1
+      },
+      {},
+      {
+       "size": [
+        640,
+        640
+       ]
+      },
+      {},
+      {},
+      {
+       "min_size": 1
+      },
+      {
+       "out_fmt": "cxcywh",
+       "normalize": true
+      }
+     ]
+    },
+    "return_masks": false
+   },
+   "shuffle": true,
+   "batch_size": 8,
+   "num_workers": 8,
+   "drop_last": true,
+   "collate_fn": "default_collate_fn_X"
+  },
+  "val_dataloader": {
+   "type": "DataLoader",
+   "dataset": {
+    "type": "CocoXDetection",
+    "img_folder": "./datasets/LLVIP/images",
+    "ann_file": "./datasets/LLVIP/annotations/val_ir.json",
+    "transforms": {
+     "type": "Compose",
+     "ops": [
+      {
+       "size": [
+        640,
+        640
+       ]
+      },
+      {},
+      {}
+     ]
+    }
+   },
+   "shuffle": false,
+   "batch_size": 8,
+   "num_workers": 8,
+   "drop_last": false,
+   "collate_fn": "default_collate_fn_X"
+  },
+  "gradient_accumulation_steps": 3,
+  "sync_bn": true,
+  "find_unused_parameters": true,
+  "use_amp": false,
+  "scaler": {
+   "type": "GradScaler",
+   "enabled": true
+  },
+  "use_ema": true,
+  "ema": {
+   "type": "ModelEMA",
+   "decay": 0.9999,
+   "warmups": 500
+  },
+  "epoches": 120,
+  "clip_max_norm": 0.1,
+  "optimizer": {
+   "type": "AdamW",
+   "params": [
+    {
+     "params": "backbone",
+     "lr": 8e-05
+    },
+    {
+     "params": "^(?=.*encoder(?=.*bias|.*norm.*weight)).*$",
+     "weight_decay": 0.0
+    },
+    {
+     "params": "^(?=.*decoder(?=.*bias|.*norm.*weight)).*$",
+     "weight_decay": 0.0
+    }
+   ],
+   "lr": 0.0004,
+   "betas": [
+    0.9,
+    0.999
+   ],
+   "weight_decay": 0.0001
+  },
+  "lr_scheduler": {
+   "type": "CosineAnnealingWarmupLR",
+   "warmup_epochs": 5,
+   "eta_min_ratio": 0.01
+  },
+  "model": "RTDETRX",
+  "criterion": "SetCriterion",
+  "postprocessor": "RTDETRPostProcessor",
+  "RTDETRX": {
+   "backbone": "PResNetX",
+   "encoder": "EfficientFusionEncoder",
+   "decoder": "RTDETRTransformer",
+   "multi_scale": [
+    480,
+    512,
+    544,
+    576,
+    608,
+    640,
+    640,
+    640,
+    672,
+    704,
+    736,
+    768,
+    800
+   ]
+  },
+  "PResNetX": {
+   "depth": 50,
+   "variant": "d",
+   "freeze_at": 0,
+   "return_idx": [
+    1,
+    2,
+    3
+   ],
+   "num_stages": 4,
+   "freeze_norm": true,
+   "pretrained": true
+  },
+  "EfficientFusionEncoder": {
+   "in_channels": [
+    512,
+    1024,
+    2048
+   ],
+   "feat_strides": [
+    8,
+    16,
+    32
+   ],
+   "hidden_dim": 256,
+   "use_encoder_idx": [
+    2
+   ],
+   "num_encoder_layers": 1,
+   "nhead": 8,
+   "dim_feedforward": 1024,
+   "dropout": 0.0,
+   "enc_act": "gelu",
+   "pe_temperature": 10000,
+   "use_ctm": true,
+   "ctm_level": 0,
+   "ctm_pe": "custom-rotational",
+   "ctm_iterations": 16,
+   "ctm_synch_size": 64,
+   "ctm_type": "cropalign",
+   "ctm_rounds": 1,
+   "ctm_region_px": 128,
+   "ctm_dk": 64,
+   "ctm_q_stride": 2,
+   "ctm_logit_gain": 2.0,
+   "ctm_filter_k": 2.5,
+   "ctm_max_step": 20.0,
+   "ctm_dense_sigma": 0.0,
+   "ctm_detach_feat": true,
+   "ctm_shift_dmax": 2,
+   "ctm_cls_thr": 0.5,
+   "ctm_points": 64,
+   "ctm_shift_prob": 0.7,
+   "ctm_shift_cells": [
+    0.5,
+    2
+   ],
+   "expansion": 1.0,
+   "depth_mult": 1,
+   "act": "silu",
+   "eval_spatial_size": [
+    640,
+    640
+   ],
+   "ctm_synth_shift": false,
+   "ctm_align_before_fuse": false,
+   "ctm_align_levels": [
+    0
+   ],
+   "ctm_mod_levels": [
+    0,
+    1
+   ],
+   "ctm_mod_signals": [
+    "dx",
+    "dy"
+   ],
+   "ctm_use_film": false,
+   "ctm_align_pad": "zeros",
+   "ctm_inject_round": "last",
+   "ctm_align_warp_rgb": false,
+   "ctm_fuse_ctx": false,
+   "ctm_fuse_ctx_ch": 32,
+   "ctm_fuse_ctx_levels": [
+    0
+   ],
+   "ctm_xfer_enhance": true,
+   "ctm_c3_residual": true,
+   "ctm_c3_inject": "fpn",
+   "ctm_partition2": true,
+   "ctm_xfer_enh_levels": [
+    0
+   ],
+   "ctm_fuse_src": "a2",
+   "ctm_fuse_attn_dv": 64,
+   "ctm_attn_heads": 8,
+   "ctm_detach_backbone": true,
+   "ctm_disp_loss_weight": 0,
+   "ctm_disp_loss_stop": -1,
+   "ctm_v_reg": 0.0,
+   "ctm_v_reg_edge": 1.0,
+   "ctm_v_reg_spread": 0.5,
+   "ctm_v_reg_tau": 4.0,
+   "ctm_v_reg_border": 0.0625,
+   "ctm_fuse_ctx_signals": null,
+   "ctm_use_gate": false,
+   "ctm_align_mode": "region",
+   "ctm_crop_skip_unsafe": true,
+   "ctm_gt_feature_scale": true,
+   "ctm_shift_sched": null
+  },
+  "RTDETRTransformer": {
+   "feat_channels": [
+    256,
+    256,
+    256
+   ],
+   "feat_strides": [
+    8,
+    16,
+    32
+   ],
+   "hidden_dim": 256,
+   "num_levels": 3,
+   "num_queries": 300,
+   "num_decoder_layers": 6,
+   "num_denoising": 100,
+   "eval_idx": -1,
+   "eval_spatial_size": [
+    640,
+    640
+   ]
+  },
+  "use_focal_loss": true,
+  "RTDETRPostProcessor": {
+   "num_top_queries": 300
+  },
+  "SetCriterion": {
+   "weight_dict": {
+    "loss_vfl": 1,
+    "loss_bbox": 5,
+    "loss_giou": 2
+   },
+   "losses": [
+    "vfl",
+    "boxes"
+   ],
+   "alpha": 0.75,
+   "gamma": 2.0,
+   "matcher": {
+    "type": "HungarianMatcher",
+    "weight_dict": {
+     "cost_class": 2,
+     "cost_bbox": 5,
+     "cost_giou": 2
+    },
+    "alpha": 0.25,
+    "gamma": 2.0
+   }
+  },
+  "__include__": [
+   "./gmdetr_r50vd_6x_llvip_train3.yml"
+  ],
+  "seed": 7,
+  "ctm_pretrain_epochs": -1,
+  "output_dir": "./output/gmdetr_r50vd_6x_llvip_train3_8gpu",
+  "checkpoint_step": 5,
+  "log_step": 20,
+  "resume": null
+ }
+}

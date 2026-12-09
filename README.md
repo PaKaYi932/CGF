@@ -130,6 +130,49 @@ python tools/analysis/run_compare.py --help
 python tools/analysis/run_compare.py --limit 50 --out-dir /tmp/try   # 先小规模试跑
 ```
 
+## 预训练权重
+
+四个权重对应「数据集 × 模型」的四种组合，均为 6x 训练计划下选出的 best checkpoint：
+
+| 模型 | 数据集 | Release 文件名 | 大小 | SHA256 |
+|---|---|---|---|---|
+| **CGF（ours）** | FLIR-aligned | `cgf_flir.pth` | 176.4 MB | `dff0b7251f90f3cc087be0f6159d50ccf30b9159c3cb34ee66df909b8d33c5a6` |
+| Baseline（GM-DETR 复现） | FLIR-aligned | `baseline_flir.pth` | 172.4 MB | `38eda4ec4a50619de9f14e19d270312a011bff86e3f267ad554f4bb610ac8345` |
+| **CGF（ours）** | LLVIP | `cgf_llvip.pth` | 176.4 MB | `218c8ecf50ed4ce3467444c086438e556cecad5aa23842676307c51e9b54ff32` |
+| Baseline（GM-DETR 复现） | LLVIP | `baseline_llvip.pth` | 172.3 MB | `e5465895eeb563211a1eee07ea466eca4e47cd609a6704cb9e4e037a15d0e2b6` |
+
+> 权重本体约 170 MB，**不进入 git 仓库**，发布在 **Releases**。
+> 下载后建议核对完整性：`sha256sum cgf_flir.pth`，结果应与上表一致。
+
+### 用权重复现结果
+
+```bash
+# FLIR-aligned（表 IV）
+python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3_8gpu.yml \
+    -r cgf_flir.pth --test-only
+python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3_8gpu.yml \
+    -r baseline_flir.pth --test-only
+
+# LLVIP（表 V）
+python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_llvip_train3_8gpu.yml \
+    -r cgf_llvip.pth --test-only
+python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_llvip_train3_8gpu.yml \
+    -r baseline_llvip.pth --test-only
+```
+
+### 权重的精确训练配置
+
+每个权重训练时实际使用的**合并配置**（含 seed、数据路径、优化器/EMA 等全部超参）已随仓库提供，可直接对照或复现：
+
+| 权重 | 配置快照 |
+|---|---|
+| `cgf_flir.pth` | [`configs/used/flir_cgf.json`](configs/used/flir_cgf.json) |
+| `baseline_flir.pth` | [`configs/used/flir_baseline.json`](configs/used/flir_baseline.json) |
+| `cgf_llvip.pth` | [`configs/used/llvip_cgf.json`](configs/used/llvip_cgf.json) |
+| `baseline_llvip.pth` | [`configs/used/llvip_baseline.json`](configs/used/llvip_baseline.json) |
+
+其中 `config_path` 字段指出对应的 yaml 配置文件，`merged_cfg` 为合并了 include 之后的完整配置。
+
 ## 复现论文数字
 
 | 数据集 | 配置 | mAP | mAP₅₀ | mAP₇₅ |
