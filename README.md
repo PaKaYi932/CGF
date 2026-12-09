@@ -1,223 +1,247 @@
 # CGF: Correspondence-Guided Cross-Modal Feature Enhancement and Compensation
 
-**面向弱对齐可见光—红外目标检测的对应关系引导跨模态特征增强与补偿**
+**for Weakly Aligned Visible–Infrared Object Detection**
 
-本仓库是论文 *Correspondence-Guided Cross-Modal Feature Enhancement and Compensation for Weakly Aligned Visible–Infrared Object Detection* 的官方实现（基于 [RT-DETR](https://github.com/lyuwenyu/RT-DETR) 与 GM-DETR 融合编码器改造）。
+English | [简体中文](README.zh-CN.md)
 
-核心思想：不再把两模态间的空间错位当作要"消除"的噪声，而是把它转成可用的先验——
+---
 
-- **LWCA（局部窗口交叉注意力）**：用窗口化替代全局密集交互，并以移位窗口得到的边界特征做**并联边缘补偿**；
-- **PFE（预融合增强）**：用同位内容语义对特征做提纯式增强；
-- **COC（内容偏移补偿）**：把错位区域的内容语义转成**偏移先验**，用于校准多尺度融合特征。
+Official implementation of *Correspondence-Guided Cross-Modal Feature Enhancement and Compensation
+for Weakly Aligned Visible–Infrared Object Detection*.
 
-## 方法概览
+Built on top of [RT-DETR](https://github.com/lyuwenyu/RT-DETR) with the fusion encoder of GM-DETR.
+
+**Core idea.** Instead of trying to *eliminate* the spatial misalignment between the visible and
+thermal views, we turn it into a usable prior:
+
+- **LWCA (Local Window Cross-Attention)** — windowed cross-modal interaction replaces dense global
+  attention; a parallel **edge-compensation** branch, obtained by shifting the tiling by half a
+  window, restores the cross-window context that hard partitioning destroys.
+- **PFE (Pre-Fusion Enhancement)** — same-position semantics are used to *purify and strengthen*
+  the original features before fusion.
+- **COC (Content Offset Compensation)** — the content of the misaligned regions is converted into an
+  explicit **offset prior** that calibrates the multi-scale features, rather than being amplified as
+  if it were a valid correspondence.
+
+## Method Overview
 
 ![CGF framework](docs/images/framework.png)
 
-*图 1：CGF 整体结构。蓝色框为局部窗口交叉注意力（LWCA），灰色框为边缘补偿支路，绿色框为预融合增强（PFE），黄色框为内容偏移补偿（COC）。*
+*Fig. 1: Overall architecture of CGF. Blue: Local Window Cross-Attention (LWCA); grey: edge-compensation
+branch; green: Pre-Fusion Enhancement (PFE); yellow: Content Offset Compensation (COC).*
 
-## 可视化结果
+## Qualitative Results
 
-**PFE / COC 的中间结果**：第 3、4 列分别是 PFE 对 RGB 与 IR 的残差增强，第 5 列是 COC 注入 FPN 的特征——弱对齐目标在最后一张图上呈现高激活。
+**Intermediate results of PFE / COC.** Columns 3 and 4 show the residual enhancement produced by PFE
+for RGB and IR respectively; column 5 visualizes the features that COC injects into the FPN. Weakly
+aligned targets are strongly activated in the last column.
 
 ![PFE/COC visualization](docs/images/vis_pfe_coc.jpg)
 
-**FLIR-aligned 检测结果对比**（基线 vs. CGF）：
+**Detection results on FLIR-aligned** (baseline vs. CGF):
 
 ![FLIR detection comparison](docs/images/vis_flir.jpg)
 
-**LLVIP 检测结果对比**（基线 vs. CGF）：
+**Detection results on LLVIP** (baseline vs. CGF):
 
 ![LLVIP detection comparison](docs/images/vis_llvip.jpg)
 
-**区域边长 s 的消融**（精度 / FLOPs / 延迟）：
+**Ablation on the region size `s`** (accuracy / FLOPs / latency):
 
 ![region size ablation](docs/images/fig_region_ablation.jpg)
 
 ---
 
-## 目录结构
+## Repository Layout
 
 ```
 .
 ├── configs/
-│   ├── dataset/          # 数据配置（FLIR-aligned / LLVIP，train1/train2 两套划分）
-│   ├── gmdetr/           # 主训练配置 + ablation/ 消融配置
-│   ├── rtdetr/           # 骨干/规模不同的训练配置
+│   ├── dataset/          # data configs (FLIR-aligned / LLVIP, two training splits)
+│   ├── gmdetr/           # main training configs + ablation/ sub-folder
+│   ├── rtdetr/           # configs for different backbones / scales
+│   ├── used/             # exact merged configs of the released checkpoints
 │   └── runtime.yml
-├── src/                  # 模型、数据、优化器、求解器
+├── src/                  # models, data, optimizer, solver
 ├── tools/
-│   ├── train.py          # 训练 / 评测入口（--test-only 即仅评测）
-│   ├── test.py           # 单图推理与合成错位分析（--shift / --scan）
+│   ├── train.py          # train / evaluate (--test-only evaluates only)
+│   ├── test.py           # single-image inference + synthetic-shift probe
 │   ├── export_onnx.py
 │   ├── demo_pipeline.py
-│   ├── train_dist.sh     # torchrun 多卡示例
+│   ├── train_dist.sh     # multi-GPU example (torchrun)
 │   └── analysis/
-│       └── run_compare.py  # 两个权重的逐图对比、指标统计、对比图生成
-├── docs/                 # 实现细节与机制说明
-├── env/                  # environment.yml / requirements*.txt
+│       └── run_compare.py  # per-image comparison of two checkpoints, metrics, figures
+├── docs/                 # design notes; docs/images/ holds the figures above
+├── env/                  # environment.yml and requirements.txt
 ├── LICENSE               # Apache-2.0
 └── README.md
 ```
 
-## 环境
+## Environment
 
-论文实验环境为 conda 虚拟环境 **`gmdetr`**，本仓库的两份依赖清单均由该环境直接导出：
+The paper's experiments were run in a conda environment named **`gmdetr`**; both dependency files are
+exported from that exact environment.
 
-| 组件 | 版本 |
+| Component | Version |
 |---|---|
 | Python | 3.9.23 |
 | PyTorch | 2.7.1+cu128 |
 | torchvision | 0.22.1+cu128 |
-| CUDA | 12.8（cuDNN 9.7.1） |
+| CUDA | 12.8 (cuDNN 9.7.1) |
 | GPU | NVIDIA GeForce RTX 5090 ×4 |
 
-训练配置：FP32、同步 BN、EMA 衰减 0.9999、梯度裁剪 0.1、AdamW、120 epoch。
+Training setup: FP32, synchronized BN, EMA decay 0.9999, gradient clipping at 0.1, AdamW, 120 epochs.
 
 ```bash
-# 方案 A：conda（推荐，与论文环境一致）
+# Option A: conda (recommended, matches the paper)
 conda env create -f env/environment.yml
 conda activate gmdetr
 
-# 方案 B：pip（同一环境的 pip freeze 快照）
+# Option B: pip (pip freeze of the same environment)
 pip install -r env/requirements.txt
 ```
 
-> `env/environment.yml` 由 `conda env export --no-builds -n gmdetr` 导出；`env/requirements.txt` 为同一环境的 `pip freeze`。二者选其一即可。
-> 版本号中的 `+cu128` 表示 CUDA 12.8 编译版，换到其他 GPU 架构时需替换为对应的 PyTorch 轮子。
+> `env/environment.yml` is produced by `conda env export --no-builds -n gmdetr`;
+> `env/requirements.txt` is a `pip freeze` of the same environment. Use either one.
+> The `+cu128` suffix means the CUDA 12.8 build; swap in the matching PyTorch wheels for other GPUs.
 
-## 数据准备
+## Data Preparation
 
-本仓库**不分发数据**，请按各数据集许可自行申请与下载。
+**No data is redistributed here.** Please obtain each dataset under its own licence.
 
 ### 1) FLIR-aligned
 
-- 原始 FLIR ADAS 数据需向 FLIR 申请；**对齐版**由 AR-CNN 提供（Zhang et al., ICCV 2019）。
-- 期望目录：
+- The raw FLIR ADAS data must be requested from FLIR. The *aligned* version is released by AR-CNN
+  (Zhang et al., ICCV 2019).
+- Expected layout:
 
 ```
 datasets/align_flir/
-├── annotations/          # 训练/验证标注 json
-├── images/data_rgb/      # 可见光
-├── images/data_ir/       # 热红外
+├── annotations/          # train / val annotation json
+├── images/data_rgb/      # visible
+├── images/data_ir/       # thermal
 └── align_labels.json
 ```
 
 ### 2) LLVIP
 
-- 公开数据集（Jia et al., ICCVW 2021），仅"行人"一类。
-- 期望目录：`datasets/LLVIP/`，结构与上者一致。
+- Public dataset (Jia et al., ICCVW 2021), single "person" category.
+- Expected layout: `datasets/LLVIP/`, same structure as above.
 
-数据路径在 `configs/dataset/*.yml` 的 `img_folder` / `ann_file` 中配置，改这里即可，**不要改代码**。
+The paths live in `img_folder` / `ann_file` of `configs/dataset/*.yml` — edit the config, not the code.
 
-## 快速开始
+## Quick Start
 
-### 训练（4 卡示例）
+### Training (4 GPUs)
 
 ```bash
 torchrun --nproc_per_node=4 tools/train.py \
     -c configs/rtdetr/gmdetr_r50vd_6x_align_flir_X.yml
 ```
 
-双卡示例见 `tools/train_dist.sh`。常用参数：
+A 2-GPU example is provided in `tools/train_dist.sh`. Common arguments:
 
-| 参数 | 含义 |
+| Flag | Meaning |
 |---|---|
-| `-c, --config` | 配置文件 |
-| `-r, --resume` | 断点续训 |
-| `-t, --tuning` | 微调（加载权重但不恢复优化器状态） |
-| `--test-only` | 只评测，不训练 |
-| `--amp` | 混合精度 |
+| `-c, --config` | config file |
+| `-r, --resume` | resume from a checkpoint |
+| `-t, --tuning` | fine-tune (loads weights, does not restore optimizer state) |
+| `--test-only` | evaluation only |
+| `--amp` | mixed precision |
 
-### 评测
+### Evaluation
 
 ```bash
 python tools/train.py -c configs/rtdetr/gmdetr_r50vd_6x_align_flir_X.yml \
-    -r /path/to/CGF.pth --test-only
+    -r /path/to/cgf_flir.pth --test-only
 ```
 
-### 单图推理 / 合成错位分析
+### Single-image inference / synthetic misalignment
 
 ```bash
 python tools/test.py \
     -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train2.yml \
-    -r /path/to/CGF.pth \
+    -r /path/to/cgf_flir.pth \
     --ir datasets/align_flir/images/data_ir/FLIR_02000.jpeg \
     --rgb datasets/align_flir/images/data_rgb/FLIR_02000.jpeg \
-    --shift 4,0          # 人为施加 (dx,dy) 像素错位，观察响应
+    --shift 4,0          # inject a (dx, dy) pixel misalignment and inspect the response
 ```
 
-### 权重对比与可视化
+### Comparing two checkpoints
 
 ```bash
 python tools/analysis/run_compare.py --help
-python tools/analysis/run_compare.py --limit 50 --out-dir /tmp/try   # 先小规模试跑
+python tools/analysis/run_compare.py --limit 50 --out-dir /tmp/try   # small-scale trial run
 ```
 
-## 预训练权重
+## Pretrained Checkpoints
 
-四个权重对应「数据集 × 模型」的四种组合，均为 6x 训练计划下选出的 best checkpoint：
+The four checkpoints cover the cartesian product of {dataset} × {model}, all being the best
+checkpoint of the 6x training schedule:
 
-| 模型 | 数据集 | Release 文件名 | 大小 | SHA256 |
+| Model | Dataset | Release file | Size | SHA256 |
 |---|---|---|---|---|
-| **CGF（ours）** | FLIR-aligned | `cgf_flir.pth` | 176.4 MB | `dff0b7251f90f3cc087be0f6159d50ccf30b9159c3cb34ee66df909b8d33c5a6` |
-| Baseline（GM-DETR 复现） | FLIR-aligned | `baseline_flir.pth` | 172.4 MB | `38eda4ec4a50619de9f14e19d270312a011bff86e3f267ad554f4bb610ac8345` |
-| **CGF（ours）** | LLVIP | `cgf_llvip.pth` | 176.4 MB | `218c8ecf50ed4ce3467444c086438e556cecad5aa23842676307c51e9b54ff32` |
-| Baseline（GM-DETR 复现） | LLVIP | `baseline_llvip.pth` | 172.3 MB | `e5465895eeb563211a1eee07ea466eca4e47cd609a6704cb9e4e037a15d0e2b6` |
+| **CGF (ours)** | FLIR-aligned | `cgf_flir.pth` | 176.4 MB | `dff0b7251f90f3cc087be0f6159d50ccf30b9159c3cb34ee66df909b8d33c5a6` |
+| Baseline (GM-DETR, reproduced) | FLIR-aligned | `baseline_flir.pth` | 172.4 MB | `38eda4ec4a50619de9f14e19d270312a011bff86e3f267ad554f4bb610ac8345` |
+| **CGF (ours)** | LLVIP | `cgf_llvip.pth` | 176.4 MB | `218c8ecf50ed4ce3467444c086438e556cecad5aa23842676307c51e9b54ff32` |
+| Baseline (GM-DETR, reproduced) | LLVIP | `baseline_llvip.pth` | 172.4 MB | `e5465895eeb563211a1eee07ea466eca4e47cd609a6704cb9e4e037a15d0e2b6` |
 
-> **下载地址：** <https://github.com/PaKaYi932/CGF/releases/tag/v1.0>
+> **Download:** <https://github.com/PaKaYi932/CGF/releases/tag/v1.0>
 >
-> - **必下**：`cgf_flir.pth`、`cgf_llvip.pth` —— 主模型，用于复现表 IV / 表 V 的 CGF 行；
-> - **可选**：`baseline_flir.pth`、`baseline_llvip.pth` —— 我们自行复现的 GM-DETR\* 基线，
->   便于对齐表中带 `*` 的行；只关心主结果时可不下载。
+> - **Required:** `cgf_flir.pth`, `cgf_llvip.pth` — the main models, reproducing the CGF rows of
+>   Tables IV and V.
+> - **Optional:** `baseline_flir.pth`, `baseline_llvip.pth` — our own reproduction of the GM-DETR\*
+>   baseline, useful for matching the rows marked with `*`; skip them if you only need the main results.
 >
-> 权重本体约 170 MB，**不进入 git 仓库**（避免仓库历史膨胀），只通过 Releases 分发。
-> 下载后建议核对完整性：`sha256sum cgf_flir.pth`，结果应与上表一致。
+> The weights are ~170 MB each and are **not** committed to git (to keep the history small); they are
+> distributed through Releases only. After downloading, verify integrity:
+> `sha256sum cgf_flir.pth` — it should match the table above.
 >
-> 部件消融（表 I / 表 II）的各分支权重未随仓库发布；如需复现，使用 `configs/gmdetr/ablation/`
-> 下的配置与 `tools/ablate_*.sh` 训练即可（seed 已在配置中固定为 7）。
+> Weights for the component ablations (Tables I and II) are not released. To reproduce them, train with
+> the configs under `configs/gmdetr/ablation/` and the launchers `tools/ablate_*.sh` (the seed is
+> fixed to 7 in the configs).
 
-### 用权重复现结果
+### Reproducing the reported numbers
 
 ```bash
-# FLIR-aligned（表 IV）
+# FLIR-aligned (Table IV)
 python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3_8gpu.yml \
     -r cgf_flir.pth --test-only
 python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3_8gpu.yml \
     -r baseline_flir.pth --test-only
 
-# LLVIP（表 V）
+# LLVIP (Table V)
 python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_llvip_train3_8gpu.yml \
     -r cgf_llvip.pth --test-only
 python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_llvip_train3_8gpu.yml \
     -r baseline_llvip.pth --test-only
 ```
 
-### 权重的精确训练配置
+### Exact configurations of the released weights
 
-每个权重训练时实际使用的**合并配置**（含 seed、数据路径、优化器/EMA 等全部超参）已随仓库提供，可直接对照或复现：
+The merged configuration actually used to train each checkpoint (seed, data paths, optimizer and EMA
+settings, and all other hyper-parameters) is shipped with the repository:
 
-| 权重 | 配置快照 |
+| Checkpoint | Config snapshot |
 |---|---|
 | `cgf_flir.pth` | [`configs/used/flir_cgf.json`](configs/used/flir_cgf.json) |
 | `baseline_flir.pth` | [`configs/used/flir_baseline.json`](configs/used/flir_baseline.json) |
 | `cgf_llvip.pth` | [`configs/used/llvip_cgf.json`](configs/used/llvip_cgf.json) |
 | `baseline_llvip.pth` | [`configs/used/llvip_baseline.json`](configs/used/llvip_baseline.json) |
 
-其中 `config_path` 字段指出对应的 yaml 配置文件，`merged_cfg` 为合并了 include 之后的完整配置。
+The `config_path` field points to the corresponding yaml file, and `merged_cfg` is the fully merged
+configuration after resolving all includes.
 
-## 复现论文数字
+## Results
 
-| 数据集 | 配置 | mAP | mAP₅₀ | mAP₇₅ |
+| Dataset | Config | mAP | mAP₅₀ | mAP₇₅ |
 |---|---|---|---|---|
-| FLIR-aligned | `configs/rtdetr/gmdetr_r50vd_6x_align_flir_X.yml` | 46.7 | 82.7 | 44.7 |
-| LLVIP | `configs/dataset/llvip_X_ir_detection_*.yml` 配套配置 | 68.2 | 97.5 | 78.9 |
+| FLIR-aligned | `configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3_8gpu.yml` | 46.7 | 82.7 | 44.7 |
+| LLVIP | `configs/gmdetr/gmdetr_r50vd_6x_llvip_train3_8gpu.yml` | 68.2 | 97.5 | 78.9 |
 
-> 完整指标见论文表 IV / 表 V。权重与逐图结果见 Releases（TODO: 补链接）。
+> Full per-column comparisons are given in Tables IV and V of the paper.
 
-消融配置在 `configs/gmdetr/ablation/`，对应论文表 I（PFE / COC）与表 II（边缘补偿）。
-
-## 引用
+## Citation
 
 ```bibtex
 @article{cgf2026,
@@ -229,8 +253,11 @@ python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_llvip_train3_8gpu.yml \
 }
 ```
 
-## 许可与致谢
+## Licence and Acknowledgements
 
-- 本仓库以 **Apache-2.0** 发布，见 [LICENSE](LICENSE)。
-- 代码基于 [RT-DETR](https://github.com/lyuwenyu/RT-DETR)（Apache-2.0）与 GM-DETR 的融合编码器改造，**保留上游版权与许可声明**；修改过的文件在文件头注明。
-- 数据集版权归各数据集发布方所有：FLIR ADAS / FLIR-aligned（AR-CNN）、LLVIP。
+- Released under the **Apache-2.0** licence; see [LICENSE](LICENSE).
+- The code is derived from [RT-DETR](https://github.com/lyuwenyu/RT-DETR) (Apache-2.0) and the GM-DETR
+  fusion encoder. Upstream copyright and licence notices are retained; substantially modified files are
+  noted in [NOTICE](NOTICE).
+- The datasets remain under the licences of their respective publishers: FLIR ADAS / FLIR-aligned
+  (AR-CNN) and LLVIP.

@@ -1,0 +1,238 @@
+# CGF: Correspondence-Guided Cross-Modal Feature Enhancement and Compensation
+
+**面向弱对齐可见光—红外目标检测的对应关系引导跨模态特征增强与补偿**
+
+[English](README.md) | **简体中文**
+
+本仓库是论文 *Correspondence-Guided Cross-Modal Feature Enhancement and Compensation for Weakly Aligned Visible–Infrared Object Detection* 的官方实现（基于 [RT-DETR](https://github.com/lyuwenyu/RT-DETR) 与 GM-DETR 融合编码器改造）。
+
+核心思想：不再把两模态间的空间错位当作要"消除"的噪声，而是把它转成可用的先验——
+
+- **LWCA（局部窗口交叉注意力）**：用窗口化替代全局密集交互，并以移位窗口得到的边界特征做**并联边缘补偿**；
+- **PFE（预融合增强）**：用同位内容语义对特征做提纯式增强；
+- **COC（内容偏移补偿）**：把错位区域的内容语义转成**偏移先验**，用于校准多尺度融合特征。
+
+## 方法概览
+
+![CGF framework](docs/images/framework.png)
+
+*图 1：CGF 整体结构。蓝色框为局部窗口交叉注意力（LWCA），灰色框为边缘补偿支路，绿色框为预融合增强（PFE），黄色框为内容偏移补偿（COC）。*
+
+## 可视化结果
+
+**PFE / COC 的中间结果**：第 3、4 列分别是 PFE 对 RGB 与 IR 的残差增强，第 5 列是 COC 注入 FPN 的特征——弱对齐目标在最后一张图上呈现高激活。
+
+![PFE/COC visualization](docs/images/vis_pfe_coc.jpg)
+
+**FLIR-aligned 检测结果对比**（基线 vs. CGF）：
+
+![FLIR detection comparison](docs/images/vis_flir.jpg)
+
+**LLVIP 检测结果对比**（基线 vs. CGF）：
+
+![LLVIP detection comparison](docs/images/vis_llvip.jpg)
+
+**区域边长 s 的消融**（精度 / FLOPs / 延迟）：
+
+![region size ablation](docs/images/fig_region_ablation.jpg)
+
+---
+
+## 目录结构
+
+```
+.
+├── configs/
+│   ├── dataset/          # 数据配置（FLIR-aligned / LLVIP，train1/train2 两套划分）
+│   ├── gmdetr/           # 主训练配置 + ablation/ 消融配置
+│   ├── rtdetr/           # 骨干/规模不同的训练配置
+│   └── runtime.yml
+├── src/                  # 模型、数据、优化器、求解器
+├── tools/
+│   ├── train.py          # 训练 / 评测入口（--test-only 即仅评测）
+│   ├── test.py           # 单图推理与合成错位分析（--shift / --scan）
+│   ├── export_onnx.py
+│   ├── demo_pipeline.py
+│   ├── train_dist.sh     # torchrun 多卡示例
+│   └── analysis/
+│       └── run_compare.py  # 两个权重的逐图对比、指标统计、对比图生成
+├── docs/                 # 实现细节与机制说明
+├── env/                  # environment.yml / requirements*.txt
+├── LICENSE               # Apache-2.0
+└── README.md
+```
+
+## 环境
+
+论文实验环境为 conda 虚拟环境 **`gmdetr`**，本仓库的两份依赖清单均由该环境直接导出：
+
+| 组件 | 版本 |
+|---|---|
+| Python | 3.9.23 |
+| PyTorch | 2.7.1+cu128 |
+| torchvision | 0.22.1+cu128 |
+| CUDA | 12.8（cuDNN 9.7.1） |
+| GPU | NVIDIA GeForce RTX 5090 ×4 |
+
+训练配置：FP32、同步 BN、EMA 衰减 0.9999、梯度裁剪 0.1、AdamW、120 epoch。
+
+```bash
+# 方案 A：conda（推荐，与论文环境一致）
+conda env create -f env/environment.yml
+conda activate gmdetr
+
+# 方案 B：pip（同一环境的 pip freeze 快照）
+pip install -r env/requirements.txt
+```
+
+> `env/environment.yml` 由 `conda env export --no-builds -n gmdetr` 导出；`env/requirements.txt` 为同一环境的 `pip freeze`。二者选其一即可。
+> 版本号中的 `+cu128` 表示 CUDA 12.8 编译版，换到其他 GPU 架构时需替换为对应的 PyTorch 轮子。
+
+## 数据准备
+
+本仓库**不分发数据**，请按各数据集许可自行申请与下载。
+
+### 1) FLIR-aligned
+
+- 原始 FLIR ADAS 数据需向 FLIR 申请；**对齐版**由 AR-CNN 提供（Zhang et al., ICCV 2019）。
+- 期望目录：
+
+```
+datasets/align_flir/
+├── annotations/          # 训练/验证标注 json
+├── images/data_rgb/      # 可见光
+├── images/data_ir/       # 热红外
+└── align_labels.json
+```
+
+### 2) LLVIP
+
+- 公开数据集（Jia et al., ICCVW 2021），仅"行人"一类。
+- 期望目录：`datasets/LLVIP/`，结构与上者一致。
+
+数据路径在 `configs/dataset/*.yml` 的 `img_folder` / `ann_file` 中配置，改这里即可，**不要改代码**。
+
+## 快速开始
+
+### 训练（4 卡示例）
+
+```bash
+torchrun --nproc_per_node=4 tools/train.py \
+    -c configs/rtdetr/gmdetr_r50vd_6x_align_flir_X.yml
+```
+
+双卡示例见 `tools/train_dist.sh`。常用参数：
+
+| 参数 | 含义 |
+|---|---|
+| `-c, --config` | 配置文件 |
+| `-r, --resume` | 断点续训 |
+| `-t, --tuning` | 微调（加载权重但不恢复优化器状态） |
+| `--test-only` | 只评测，不训练 |
+| `--amp` | 混合精度 |
+
+### 评测
+
+```bash
+python tools/train.py -c configs/rtdetr/gmdetr_r50vd_6x_align_flir_X.yml \
+    -r /path/to/CGF.pth --test-only
+```
+
+### 单图推理 / 合成错位分析
+
+```bash
+python tools/test.py \
+    -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train2.yml \
+    -r /path/to/CGF.pth \
+    --ir datasets/align_flir/images/data_ir/FLIR_02000.jpeg \
+    --rgb datasets/align_flir/images/data_rgb/FLIR_02000.jpeg \
+    --shift 4,0          # 人为施加 (dx,dy) 像素错位，观察响应
+```
+
+### 权重对比与可视化
+
+```bash
+python tools/analysis/run_compare.py --help
+python tools/analysis/run_compare.py --limit 50 --out-dir /tmp/try   # 先小规模试跑
+```
+
+## 预训练权重
+
+四个权重对应「数据集 × 模型」的四种组合，均为 6x 训练计划下选出的 best checkpoint：
+
+| 模型 | 数据集 | Release 文件名 | 大小 | SHA256 |
+|---|---|---|---|---|
+| **CGF（ours）** | FLIR-aligned | `cgf_flir.pth` | 176.4 MB | `dff0b7251f90f3cc087be0f6159d50ccf30b9159c3cb34ee66df909b8d33c5a6` |
+| Baseline（GM-DETR 复现） | FLIR-aligned | `baseline_flir.pth` | 172.4 MB | `38eda4ec4a50619de9f14e19d270312a011bff86e3f267ad554f4bb610ac8345` |
+| **CGF（ours）** | LLVIP | `cgf_llvip.pth` | 176.4 MB | `218c8ecf50ed4ce3467444c086438e556cecad5aa23842676307c51e9b54ff32` |
+| Baseline（GM-DETR 复现） | LLVIP | `baseline_llvip.pth` | 172.3 MB | `e5465895eeb563211a1eee07ea466eca4e47cd609a6704cb9e4e037a15d0e2b6` |
+
+> **下载地址：** <https://github.com/PaKaYi932/CGF/releases/tag/v1.0>
+>
+> - **必下**：`cgf_flir.pth`、`cgf_llvip.pth` —— 主模型，用于复现表 IV / 表 V 的 CGF 行；
+> - **可选**：`baseline_flir.pth`、`baseline_llvip.pth` —— 我们自行复现的 GM-DETR\* 基线，
+>   便于对齐表中带 `*` 的行；只关心主结果时可不下载。
+>
+> 权重本体约 170 MB，**不进入 git 仓库**（避免仓库历史膨胀），只通过 Releases 分发。
+> 下载后建议核对完整性：`sha256sum cgf_flir.pth`，结果应与上表一致。
+>
+> 部件消融（表 I / 表 II）的各分支权重未随仓库发布；如需复现，使用 `configs/gmdetr/ablation/`
+> 下的配置与 `tools/ablate_*.sh` 训练即可（seed 已在配置中固定为 7）。
+
+### 用权重复现结果
+
+```bash
+# FLIR-aligned（表 IV）
+python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3_8gpu.yml \
+    -r cgf_flir.pth --test-only
+python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3_8gpu.yml \
+    -r baseline_flir.pth --test-only
+
+# LLVIP（表 V）
+python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_llvip_train3_8gpu.yml \
+    -r cgf_llvip.pth --test-only
+python tools/train.py -c configs/gmdetr/gmdetr_r50vd_6x_llvip_train3_8gpu.yml \
+    -r baseline_llvip.pth --test-only
+```
+
+### 权重的精确训练配置
+
+每个权重训练时实际使用的**合并配置**（含 seed、数据路径、优化器/EMA 等全部超参）已随仓库提供，可直接对照或复现：
+
+| 权重 | 配置快照 |
+|---|---|
+| `cgf_flir.pth` | [`configs/used/flir_cgf.json`](configs/used/flir_cgf.json) |
+| `baseline_flir.pth` | [`configs/used/flir_baseline.json`](configs/used/flir_baseline.json) |
+| `cgf_llvip.pth` | [`configs/used/llvip_cgf.json`](configs/used/llvip_cgf.json) |
+| `baseline_llvip.pth` | [`configs/used/llvip_baseline.json`](configs/used/llvip_baseline.json) |
+
+其中 `config_path` 字段指出对应的 yaml 配置文件，`merged_cfg` 为合并了 include 之后的完整配置。
+
+## 复现论文数字
+
+| 数据集 | 配置 | mAP | mAP₅₀ | mAP₇₅ |
+|---|---|---|---|---|
+| FLIR-aligned | `configs/rtdetr/gmdetr_r50vd_6x_align_flir_X.yml` | 46.7 | 82.7 | 44.7 |
+| LLVIP | `configs/dataset/llvip_X_ir_detection_*.yml` 配套配置 | 68.2 | 97.5 | 78.9 |
+
+> 完整指标见论文表 IV / 表 V。权重与逐图结果见 Releases（TODO: 补链接）。
+
+消融配置在 `configs/gmdetr/ablation/`，对应论文表 I（PFE / COC）与表 II（边缘补偿）。
+
+## 引用
+
+```bibtex
+@article{cgf2026,
+  title   = {Correspondence-Guided Cross-Modal Feature Enhancement and Compensation
+             for Weakly Aligned Visible--Infrared Object Detection},
+  author  = {TODO},
+  journal = {TODO},
+  year    = {2026}
+}
+```
+
+## 许可与致谢
+
+- 本仓库以 **Apache-2.0** 发布，见 [LICENSE](LICENSE)。
+- 代码基于 [RT-DETR](https://github.com/lyuwenyu/RT-DETR)（Apache-2.0）与 GM-DETR 的融合编码器改造，**保留上游版权与许可声明**；修改过的文件在文件头注明。
+- 数据集版权归各数据集发布方所有：FLIR ADAS / FLIR-aligned（AR-CNN）、LLVIP。
