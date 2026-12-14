@@ -28,20 +28,21 @@ class BaseSolver(object):
 
         self.model = dist.warp_model(cfg.model.to(device), cfg.find_unused_parameters, cfg.sync_bn)
 
-        # ========== 最终版 dummy 前向（适配 RT-DETR 完整输入）==========
+        # dummy forward with the full RT-DETR input signature, so that lazily created
+        # submodules exist before the optimizer is built
         with torch.no_grad():
-            # 1. 构造虚拟图像
+            # 1. synthetic image
             dummy_img = torch.randn(1, 3, 640, 640, device=self.device)
 
-            # 2. 【核心修复】构造虚拟 targets（必须传，不能为 None）
+            # 2. targets must be passed as a list, never None
             dummy_targets = [
                 {
-                    "labels": torch.tensor([], device=self.device),  # 空标签
-                    "boxes": torch.tensor([], device=self.device),  # 空框
+                    "labels": torch.tensor([], device=self.device),  # empty labels
+                    "boxes": torch.tensor([], device=self.device),  # empty boxes
                 }
             ]
 
-            # 3. 模型完整前向（图像1, 图像2, 目标值）
+            # 3. full model forward: (rgb, ir, targets)
             _ = self.model(dummy_img, dummy_img, dummy_targets)
 
         self.criterion = cfg.criterion.to(device)

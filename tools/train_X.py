@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 import argparse
 
 def _find_key_in_yaml(path, key):
-    """在配置（含 __include__ 递归）里找顶层键；本地文件优先于 include。"""
+    """look up a top-level key in the config, following __include__; the local file wins."""
     import yaml
     d = yaml.safe_load(open(path, encoding='utf-8')) or {}
     if key in d:
@@ -30,7 +30,7 @@ def _find_key_in_yaml(path, key):
 
 
 def _seed_everything(seed, deterministic=False):
-    """固定随机种子：模型初始化 / 数据顺序 / 合成错位都会随之确定。"""
+    """fix the seed: model init, data order and synthetic misalignment all follow it."""
     import random
     import numpy as np
     import torch
@@ -39,14 +39,14 @@ def _seed_everything(seed, deterministic=False):
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
-    torch.backends.cudnn.benchmark = False          # 固定卷积算法选择
+    torch.backends.cudnn.benchmark = False          # pin the conv algorithm choice
     torch.backends.cudnn.deterministic = bool(deterministic)
     if deterministic:
         try:
             torch.use_deterministic_algorithms(True, warn_only=True)
         except Exception as e:
             print('  ⚠ [随机种子] 打开确定性算法失败（忽略）：%s' % e)
-    os.environ['GM_SEED'] = str(seed)              # ★ 供 fitX 写进日志/配置快照
+    os.environ['GM_SEED'] = str(seed)              # fitX writes this into the log
     print('  ★ [随机种子] seed=%d  cudnn.benchmark=False  cudnn.deterministic=%s'
           % (seed, bool(deterministic)))
 
@@ -58,8 +58,8 @@ from src.solver import TASKS
 def main(args, ) -> None:
     '''main
     '''
-    # ★ 必须先播种：YAMLConfig 里会【构造模型】并【建 dataloader】，
-    #   在它之后再播种就来不及了（初始化与数据顺序已定）。
+    # seed first: YAMLConfig builds the model and the dataloaders, so seeding afterwards
+    # is too late -- initialisation and data order are already fixed
     _seed = args.seed if args.seed is not None else _find_key_in_yaml(args.config, 'seed')
     _det = args.deterministic if args.deterministic is not None \
         else bool(_find_key_in_yaml(args.config, 'deterministic') or False)
@@ -68,7 +68,7 @@ def main(args, ) -> None:
     else:
         _seed_everything(_seed, _det)
 
-    os.environ['GM_CONFIG'] = os.path.abspath(args.config)   # ★ 供 fitX 写进日志
+    os.environ['GM_CONFIG'] = os.path.abspath(args.config)   # fitX reads this for the log
     dist.init_distributed()
     cfg = YAMLConfig(args.config, resume=args.resume, use_amp=args.amp)
     solver = TASKS[cfg.yaml_cfg['task']](cfg)

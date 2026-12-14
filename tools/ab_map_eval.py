@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""配对 A/B：同一个 checkpoint，只切换 ctm_align_before_fuse，直接跑 COCO mAP。
+"""paired A/B on one checkpoint, flipping only ctm_align_before_fuse and reading COCO mAP.
 
-  ON  = 按对齐结果裁剪（当前 run 的 eval 行为）
-  OFF = hybrid_encoder.py:741 `return ir_c3, rgb_c3`  ← 与"不对齐"基线【完全同管道】
+  ON  = crop by the alignment result, the eval behaviour of the current run
+  OFF = the bypass, exactly the same pipeline as the no-alignment baseline
 
-权重用 EMA（= 训练日志 test_coco_eval_bbox 的来源），口径与 log 一致；
-并把 log 里的值列在右边做自检（不复现就说明本工具与训练评估口径不同）。
+weights are EMA, the source of test_coco_eval_bbox in the training log, so the protocol matches;
+logged values sit alongside as a self-check, and a mismatch means the two protocols differ.
 """
 import os
 import sys
@@ -26,20 +26,20 @@ from src.data import get_coco_api_from_dataset                           # noqa:
 CFG = 'configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3.yml'
 O = 'output/gmdetr_r50vd_6x_align_flir_X_train3'
 
-# ★ 只改这里：要评估的 checkpoint（纯文件名，相对输出目录）
+# change only this: the checkpoint to evaluate, a bare name inside the output dir
 CKPTS = ['checkpoint0038.pth', 'checkpoint0071.pth']
 
-# log.txt 里的实测值，仅用于自检
+# values measured in log.txt, for the self-check only
 LOGREF = {'checkpoint0038.pth': [0.4489, 0.8201, 0.4118],
           'checkpoint0071.pth': [0.4418, 0.8104, 0.3954]}
-BASELINE = [0.4540, 0.8280, 0.4170]      # 用户给的"不对齐"基线
+BASELINE = [0.4540, 0.8280, 0.4170]      # the no-alignment baseline supplied by the user
 
 KEYS = ['mAP', 'mAP50', 'mAP75', 'mAP_s', 'mAP_m', 'mAP_l',
         'mAR1', 'mAR10', 'mAR100', 'mAR_s', 'mAR_m', 'mAR_l']
 
-# (标签, 是否施加裁剪, 是否用 IR 固定的新算子)
-#   ON-edges = 训练时实际用的旧算子（crop 同时动 IR+RGB）← 用来复现 log 自检
-#   ON-irfix = 当前 yml 的 ctm_ir_fixed=True（只动 RGB + 补零）
+# (label, apply the crop, use the IR-fixed operator); ON-edges is the old operator training
+# used, cropping IR and RGB together, which reproduces the logged self-check, while ON-irfix is
+# the current ctm_ir_fixed=True, moving RGB only and zero-filling
 MODES = [('ON-edges', True, False), ('ON-irfix', True, True), ('OFF', False, False)]
 
 
@@ -63,7 +63,7 @@ def main():
     vl = solver.val_dataloader
     print('[val] n=%d  batch=%d  iters=%d' % (len(vl.dataset), vl.batch_size, len(vl)))
 
-    # 每次 forward 强制开关，防止被别处改掉；顺带记录施加的四条边平均幅值
+    # force the switch on every forward, and record the mean of the four applied boundary values
     MODE = [True]
     IRFIX = [False]
     AMAG = []

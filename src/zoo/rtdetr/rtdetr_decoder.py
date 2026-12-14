@@ -413,7 +413,7 @@ class RTDETRTransformer(nn.Module):
     def _get_encoder_input(self, feats, c3=None):
         # get projection features
         proj_feats = [self.input_proj[i](feat) for i, feat in enumerate(feats)]
-        # ★ C3 跨模态偏置：在 input_proj（1×1 Conv + BN）【之后】融合
+        # C3 cross-modal bias: fused after input_proj (1x1 conv + BN)
         if c3 is not None:
             proj_feats[0] = c3['fuse'](torch.concat([proj_feats[0], c3['delta']], dim=1))
         if self.num_levels > len(proj_feats):
@@ -556,7 +556,7 @@ class RTDETRTransformer(nn.Module):
             dn_out_bboxes, out_bboxes = torch.split(out_bboxes, dn_meta['dn_num_split'], dim=2)
             dn_out_logits, out_logits = torch.split(out_logits, dn_meta['dn_num_split'], dim=2)
 
-        # 训练鲁棒性：解码器输出（主/辅助/去噪）NaN 消毒并告警，避免 criterion 崩溃
+        # sanitise NaN in decoder outputs (main / aux / denoising) so the criterion cannot crash
         def _san(t, name):
             if not torch.isfinite(t).all():
                 print(f"  ⚠️ CTM-debug: {name} 含 NaN/Inf (nan={torch.isnan(t).sum().item()}, inf={torch.isinf(t).sum().item()}) → 已消毒")

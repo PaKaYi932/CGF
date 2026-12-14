@@ -1,29 +1,27 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""FLIR 测试集推理对比：Baseline vs CGF
+"""inference comparison on the FLIR test set: baseline against CGF.
 
-功能
-----
-1. 用 baseline.json / CGF.json（训练时保存的 merged_cfg）重建模型，
-   加载 baseline.pth / CGF.pth（EMA 权重，与官方 --test-only 一致）。
-2. 在 FLIR 测试集（datasets/align_flir, test_converted.json, 1013 张）上推理，
-   预处理与官方 val 管线完全一致：Resize([640,640]) -> float32（0~255，不 /255）。
-3. 用 pycocotools 复算 COCO mAP（校验管线：baseline 应 ≈ 0.4543 / AP50 ≈ 0.8088）。
-4. 按 score>=thr、IoU>=0.5、类别一致做贪心匹配，逐图统计 TP/FP/FN，
-   输出两模型各自的出错样本（漏检图 / 误检图）与交叉对比。
-5. 画对比图：每个样本 3 行 × 2 列
-        第 1 行：RGB(+GT)    |  IR(+GT)
-        第 2 行：Baseline    |  Baseline
-        第 3 行：CGF         |  CGF
-   框颜色：GT=绿 / TP=蓝 / FP=红(虚线) / FN=橙(虚线)。
+what it does
+------------
+1. rebuild both models from baseline.json / CGF.json (the merged_cfg saved during training) and
+   load baseline.pth / CGF.pth, i.e. the EMA weights the official --test-only path uses
+2. run inference over the FLIR test set (test_converted.json, 1013 images) with exactly the
+   official val pipeline: Resize([640,640]) then float32 in 0..255, no /255
+3. recompute COCO mAP with pycocotools as a pipeline check (baseline should be about 0.4543 AP
+   and 0.8088 AP50)
+4. greedily match at score >= thr, IoU >= 0.5 and equal class, count TP/FP/FN per image, and
+   report the error samples of each model (missed-detection and false-positive images) plus a
+   cross comparison
+5. draw comparison figures, 3 rows by 2 columns per sample: row 1 is RGB and IR with GT, row 2
+   baseline, row 3 CGF. colours: GT green, TP blue, FP red dashed, FN orange dashed
 
-用法
-----
-    cd GM-DETR_torch
-    python flir_compare/run_compare.py                 # 全流程（推理 + 统计 + 画图）
-    python flir_compare/run_compare.py --limit 50      # 先跑 50 张试试
-    python flir_compare/run_compare.py --skip-infer    # 复用 preds_*.json，只重算统计/画图
-    python flir_compare/run_compare.py --skip-infer --score-thr 0.3
+usage
+-----
+    python tools/analysis/run_compare.py                 # full run: inference, stats, figures
+    python tools/analysis/run_compare.py --limit 50      # try 50 images first
+    python tools/analysis/run_compare.py --skip-infer    # reuse preds_*.json, recompute figures
+    python tools/analysis/run_compare.py --skip-infer --score-thr 0.3
 """
 
 import argparse
@@ -48,7 +46,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
 
-# ---------------------------------------------------------------- 常量 / 配置
+# ---------------------------------------------------------------- constants / config
 MODELS = OrderedDict([
     ('baseline', dict(title='Baseline', cfg='baseline.json',
                       ckpt='baseline.pth', color='#1f77b4', short='Baseline')),
@@ -62,14 +60,14 @@ C_GT = '#00b050'     # GT
 C_TP = '#1f6feb'     # True Positive
 C_FP = '#e01e37'     # False Positive
 C_FN = '#ff8c00'     # False Negative
-C_ZOOM = '#d500f9'   # 被放大的目标（GT 行上的标记）
+C_ZOOM = '#d500f9'   # target being zoomed in on, marked on the GT row
 
 IMG_SIZE = (640, 640)
-ALL_IMAGES = []      # 供画图查 file_name（main 里填充）
-FULL_TITLES = False  # True = 保留大标题/样本编号/面板标题（--title-style full）
+ALL_IMAGES = []      # populated in main, so figures can look up file_name
+FULL_TITLES = False  # True keeps the overall title, sample ids and panel titles (--title-style full)
 
 
-# ------------------------------------------------------------------ 工具函数
+# ------------------------------------------------------------------ helpers
 def log(msg):
     print(msg, flush=True)
 
@@ -106,7 +104,7 @@ def _parse_ids(s):
 
 
 def box_iou_np(boxes_a, boxes_b):
-    """xyxy 形式的 IoU 矩阵 [Na, Nb]。"""
+    """IoU matrix in xyxy form, [Na, Nb]."""
     if len(boxes_a) == 0 or len(boxes_b) == 0:
         return np.zeros((len(boxes_a), len(boxes_b)), dtype=np.float32)
     a = np.asarray(boxes_a, dtype=np.float32)
@@ -121,14 +119,14 @@ def box_iou_np(boxes_a, boxes_b):
     return inter / np.clip(union, 1e-9, None)
 
 
-# --------------------------------------------------------------- 模型 / 推理
+# --------------------------------------------------------------- model / inference
 def build_model(cfg_json_path, ckpt_path, device='cuda'):
-    """按训练时保存的 merged_cfg 重建模型并加载 EMA 权重。"""
-    import src  # noqa: F401  (触发所有模块 register)
+    """rebuild the model from the merged_cfg saved during training and load the EMA weights."""
+    import src  # import only for its register side effects
     from src.core.yaml_utils import merge_config, create
 
     cfg = load_json(cfg_json_path)['merged_cfg']
-    # 推理不需要 ImageNet 预训练权重（而且会触发联网下载）
+    # inference needs no ImageNet weights, and asking for them triggers a download
     cfg['PResNetX']['pretrained'] = False
     merge_config(cfg)
 
@@ -137,7 +135,7 @@ def build_model(cfg_json_path, ckpt_path, device='cuda'):
 
     ck = torch.load(ckpt_path, map_location='cpu')
     if isinstance(ck, dict) and 'ema' in ck and 'module' in ck['ema']:
-        sd, src_key = ck['ema']['module'], 'ema.module'   # 官方 eval 用 EMA
+        sd, src_key = ck['ema']['module'], 'ema.module'   # official eval uses EMA
     elif isinstance(ck, dict) and 'model' in ck:
         sd, src_key = ck['model'], 'model'
     else:
@@ -159,10 +157,10 @@ def build_model(cfg_json_path, ckpt_path, device='cuda'):
 
 
 def load_image_tensor(path):
-    """与官方 val 变换一致：PIL -> Resize(640,640) -> float32(0~255)。"""
+    """matching the official val transform: PIL -> Resize(640,640) -> float32 in 0..255."""
     img = Image.open(path).convert('RGB')
     img = tvf.resize(img, list(IMG_SIZE))
-    return tvf.pil_to_tensor(img).float()      # uint8 -> float32，不做 /255
+    return tvf.pil_to_tensor(img).float()      # uint8 to float32, no /255
 
 
 class FlirValSet(torch.utils.data.Dataset):
@@ -183,7 +181,7 @@ class FlirValSet(torch.utils.data.Dataset):
 
 def run_one_model(key, mcfg, dataset_root, images, device, batch_size,
                   score_keep=0.05):
-    """对单个模型跑完整测试集，返回逐图预测。"""
+    """run the whole test set for one model and return its per-image predictions."""
     log('\n=== 推理 %s ===' % mcfg['title'])
     model, post = build_model(os.path.join(ROOT, mcfg['cfg']),
                               os.path.join(ROOT, mcfg['ckpt']), device)
@@ -221,9 +219,9 @@ def run_one_model(key, mcfg, dataset_root, images, device, batch_size,
     return out
 
 
-# ----------------------------------------------------------------- COCO 评估
+# ----------------------------------------------------------------- COCO evaluation
 def coco_map(ann_file, preds_by_id):
-    """用 pycocotools 复算 mAP（校验管线是否与官方一致）。"""
+    """recompute mAP with pycocotools, as a check that the pipeline matches the official one."""
     from pycocotools.coco import COCO
     from pycocotools.cocoeval import COCOeval
 
@@ -248,9 +246,9 @@ def coco_map(ann_file, preds_by_id):
     return dict(zip(keys, [float(x) for x in ev.stats]))
 
 
-# ----------------------------------------------------------------- 匹配统计
+# ----------------------------------------------------------------- matching stats
 def match_image(pred, gts, score_thr, iou_thr):
-    """类别感知贪心匹配。返回 tp/fp/fn 的索引与计数。"""
+    """class-aware greedy matching; returns the tp/fp/fn indices and counts."""
     pbox = np.asarray(pred['boxes'], dtype=np.float32).reshape(-1, 4)
     pscore = np.asarray(pred['scores'], dtype=np.float32).reshape(-1)
     plabel = np.asarray(pred['labels'], dtype=np.int64).reshape(-1)
@@ -287,7 +285,7 @@ def match_image(pred, gts, score_thr, iou_thr):
 
 
 def class_breakdown(preds_by_id, gts_by_id, score_thr, iou_thr):
-    """按类别统计 TP/FP/FN。"""
+    """per-class TP/FP/FN."""
     stat = {c: dict(tp=0, fp=0, fn=0) for c in CLASS_NAMES}
     for image_id, pred in preds_by_id.items():
         m = match_image(pred, gts_by_id.get(image_id, []), score_thr, iou_thr)
@@ -302,7 +300,7 @@ def class_breakdown(preds_by_id, gts_by_id, score_thr, iou_thr):
 
 
 def image_level_stats(preds_by_id, gts_by_id, images, score_thr, iou_thr):
-    """逐图 TP/FP/FN 与图片级汇总（供主阈值和阈值扫描共用）。"""
+    """per-image TP/FP/FN plus image-level totals, shared by the main and swept thresholds."""
     per_img = []
     for im in images:
         iid = int(im['id'])
@@ -324,7 +322,7 @@ def image_level_stats(preds_by_id, gts_by_id, images, score_thr, iou_thr):
         n_perfect_images=sum(1 for r in per_img if r['fp'] + r['fn'] == 0))
 
 
-# --------------------------------------------------------------------- 画图
+# --------------------------------------------------------------------- figures
 def _draw_boxes(ax, boxes, color, linestyle='-', lw=2.0, tags=None, fontsize=8):
     for k, b in enumerate(boxes):
         x1, y1, x2, y2 = b
@@ -400,14 +398,14 @@ def make_sample_figure(samples, gts_by_id, preds_by_id, img_root, out_path,
         gboxes = [[g['bbox'][0], g['bbox'][1],
                    g['bbox'][0] + g['bbox'][2], g['bbox'][1] + g['bbox'][3]]
                   for g in gts]
-        # 两个模型漏检的并集，画在 GT 行（橙虚线）
+        # union of the two models' misses, drawn on the GT row as orange dashes
         fn_boxes = [gboxes[j] for j in sorted(set(m_base['fn']) | set(m_cgf['fn']))]
 
         pred_base = preds_by_id[keys[0]][int(image_id)]
         pred_cgf = preds_by_id[keys[1]][int(image_id)]
 
-        # 先确定第 4 行要放大的目标（两模型都检到、IoU 差距最大的 GT），
-        # 这样 GT 行可以先把它圈出来
+        # decide which target row 4 will zoom first, the GT both models detect with the largest
+        # IoU gap, so the GT row can already mark it
         zoom_sel = None
         if zoom_row:
             da = {g: v for (_, g, v) in m_base['tp_pairs']}
@@ -425,7 +423,7 @@ def make_sample_figure(samples, gts_by_id, preds_by_id, img_root, out_path,
                     box_a=pred_base['boxes'][pa] if pa is not None else None,
                     box_b=pred_cgf['boxes'][pb] if pb is not None else None)
 
-        # ---- 第 1 行: GT
+        # ---- row 1: GT
         if FULL_TITLES:
             _panel(axes[0, 2 * si], img_rgb, dict(gt=gboxes, fn=fn_boxes),
                    'RGB  (GT)', 'GT %d' % len(gboxes))
@@ -434,17 +432,17 @@ def make_sample_figure(samples, gts_by_id, preds_by_id, img_root, out_path,
         else:
             _panel(axes[0, 2 * si], img_rgb, dict(gt=gboxes, fn=fn_boxes), 'RGB')
             _panel(axes[0, 2 * si + 1], img_ir, dict(gt=gboxes, fn=fn_boxes), 'IR')
-        if zoom_sel is not None:   # 洋红粗框 = 第 4 行放大的目标
+        if zoom_sel is not None:   # magenta thick box marks the target row 4 zooms
             _draw_boxes(axes[0, 2 * si], [zoom_sel['box']], C_ZOOM, '-', 3.2, ['Zoom'])
             _draw_boxes(axes[0, 2 * si + 1], [zoom_sel['box']], C_ZOOM, '-', 3.2)
 
-        # ---- 第 2/3 行: 两个模型的预测（同一组框同时画在 RGB / IR 上）
+        # ---- rows 2 and 3: the two models, one box set drawn on both RGB and IR
         for ri, (pred, m) in enumerate([(pred_base, m_base), (pred_cgf, m_cgf)], start=1):
             txt = 'TP %d | FP %d | FN %d' % (len(m['tp']), len(m['fp']), len(m['fn']))
             tags = None
             if show_iou:
                 txt += ' | mIoU %.3f' % m['tp_iou']
-                # TP 框上直接写该框与 GT 的 IoU（顺序与 m['tp'] 一致）
+                # write each box's IoU with its GT on the box, in the order of m['tp']
                 tags = ['%.2f' % p[2] for p in m['tp_pairs']]
             if FULL_TITLES:
                 t_rgb = '%s  (RGB)' % row_names[ri]
@@ -452,7 +450,7 @@ def make_sample_figure(samples, gts_by_id, preds_by_id, img_root, out_path,
                 sub_rgb = sub_ir = txt
             else:
                 t_rgb = t_ir = ''
-                sub_rgb, sub_ir = txt, None      # 两列信息相同，只在 RGB 侧留一份
+                sub_rgb, sub_ir = txt, None      # both columns carry the same text, so keep one copy on the RGB side
             _panel(axes[ri, 2 * si], img_rgb,
                    dict(tp=_pred_boxes(pred, m, 'tp'), fp=_pred_boxes(pred, m, 'fp')),
                    t_rgb, sub_rgb, tags_by_kind=dict(tp=tags))
@@ -460,7 +458,7 @@ def make_sample_figure(samples, gts_by_id, preds_by_id, img_root, out_path,
                    dict(tp=_pred_boxes(pred, m, 'tp'), fp=_pred_boxes(pred, m, 'fp')),
                    t_ir, sub_ir, tags_by_kind=dict(tp=tags))
 
-        # ---- 第 4 行（可选）: 放大该图 IoU 差距最大的目标
+        # ---- row 4 (optional): zoom on the target with the largest IoU gap
         if zoom_row:
             if zoom_sel is not None:
                 dtxt = 'ΔIoU %+.3f' % (zoom_sel['iou_b'] - zoom_sel['iou_a'])
@@ -503,7 +501,7 @@ def make_sample_figure(samples, gts_by_id, preds_by_id, img_root, out_path,
         sup = fig.suptitle(suptitle, fontsize=13, fontweight='bold')
         fig.tight_layout(rect=[0.02, 0.045, 1, 0.905])
 
-        # 每个样本的标题（图名 + FN 变化）单独写在两列上方，避免与面板标题挤在一起
+        # each sample title goes above both columns, so it does not collide with panel titles
         fig.canvas.draw()
         renderer = fig.canvas.get_renderer()
         texts = []
@@ -511,7 +509,7 @@ def make_sample_figure(samples, gts_by_id, preds_by_id, img_root, out_path,
             pos = axes[0, 2 * si].get_position()
             texts.append(fig.text(pos.x0, pos.y1 + 0.006, headline, fontsize=9.2,
                                   fontweight='bold', ha='left', va='bottom'))
-        # 简单自检：样本标题不能压到总标题
+        # a quick check that the sample title does not overlap the overall title
         sup_bb = sup.get_window_extent(renderer)
         for t in texts:
             bb = t.get_window_extent(renderer)
@@ -527,7 +525,7 @@ def make_sample_figure(samples, gts_by_id, preds_by_id, img_root, out_path,
 
 
 def _match_pair_for_gt(m, gt_idx):
-    """在 match_image 的结果里找到匹配到该 GT 的预测框。"""
+    """find the prediction that matched this GT in a match_image result."""
     for (pi, gi, iou) in m['tp_pairs']:
         if gi == gt_idx:
             return pi, iou
@@ -535,13 +533,13 @@ def _match_pair_for_gt(m, gt_idx):
 
 
 def _zoom_view(box, img_w, img_h, margin_ratio=1.0, min_side=56):
-    """以目标为中心取视野（原图坐标），四周留 margin_ratio×目标边长 的上下文。"""
+    """crop a view around the target in original image coords, keeping margin_ratio of context."""
     x1, y1, x2, y2 = box
     bw, bh = max(x2 - x1, 1.0), max(y2 - y1, 1.0)
     m = max(bw, bh) * margin_ratio
     x0, y0 = x1 - m, y1 - m
     xx1, yy1 = x2 + m, y2 + m
-    # 视野太小时强制放大到 min_side，避免插值糊成一团
+    # force at least min_side, or upscaling turns the view into mush
     for _ in range(2):
         cx, cy = (x0 + xx1) / 2, (y0 + yy1) / 2
         if xx1 - x0 < min_side:
@@ -555,10 +553,10 @@ def _zoom_view(box, img_w, img_h, margin_ratio=1.0, min_side=56):
 
 def make_object_figure(samples, gts_by_id, preds_by_id, img_root, out_path,
                        suptitle, keys=('baseline', 'cgf')):
-    """单目标 IoU 对比图。
+    """per-target IoU comparison figure.
 
     samples: [(image_id, gt_idx, match_a, match_b, headline), ...]
-    每个样本 3 行 × 2 列（GT / key0 / key1，RGB 与 IR），画面 zoom 到该目标附近。
+    3 rows by 2 columns per sample (GT / key0 / key1, RGB and IR), zoomed near the target.
     """
     n = len(samples)
     if n == 0:
@@ -605,7 +603,7 @@ def make_object_figure(samples, gts_by_id, preds_by_id, img_root, out_path,
                     _panel(ax, img, dict(gt=[gbox]), '%s  (%s)' % (rname, cam),
                            sub, view=view)
                 else:
-                    # 行名在左侧只出现一次，列名（RGB/IR）只在第一行出现
+                    # row labels appear once on the left, column labels (RGB/IR) only on row 1
                     _panel(ax, img, dict(gt=[gbox]),
                            cam if ri == 0 else '', None, view=view)
                 if box is not None:
@@ -689,7 +687,7 @@ def make_metrics_figure(summary, out_path):
     return out_path
 
 
-# --------------------------------------------------------------------- 主流程
+# --------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser(description='FLIR 测试集 Baseline vs CGF 推理对比')
     ap.add_argument('--dataset-root', default=os.path.join(ROOT, 'datasets/align_flir'))
@@ -724,7 +722,7 @@ def main():
     ap.add_argument('--title-style', default='minimal', choices=['minimal', 'full'],
                     help='minimal=去掉大标题/样本编号/重复的面板标题（默认）；'
                          'full=保留原来的完整标注')
-    # 换数据集 / 换权重时用（默认是 FLIR 那对）
+    # override these when changing dataset or weights; the defaults are the FLIR pair
     ap.add_argument('--cfg-baseline', default=None, help='覆盖 baseline 的配置 json')
     ap.add_argument('--ckpt-baseline', default=None, help='覆盖 baseline 的权重 pth')
     ap.add_argument('--cfg-cgf', default=None, help='覆盖 CGF 的配置 json')
@@ -757,7 +755,7 @@ def main():
     log('图片 %d 张, 标注 %d 个' % (len(ALL_IMAGES), len(ann['annotations'])))
     log('输出目录: %s' % out_dir)
 
-    # ---------------- 1) 推理
+    # ---------------- 1) inference
     preds = {}
     for k in keys:
         p_file = os.path.join(out_dir, 'preds_%s.json' % k)
@@ -775,7 +773,7 @@ def main():
 
     preds_by_id = {k: {int(p['image_id']): p for p in v} for k, v in preds.items()}
 
-    # ---------------- 2) 指标 / 逐图统计
+    # ---------------- 2) metrics and per-image stats
     summary = {'score_thr': args.score_thr, 'iou_thr': args.iou_thr,
                'n_images': len(ALL_IMAGES),
                'dataset_name': args.dataset_name,
@@ -800,7 +798,7 @@ def main():
         log('  分类别: %s' % json.dumps(
             {CLASS_NAMES[c]: v for c, v in cls.items()}, ensure_ascii=False))
 
-    # ---- 阈值扫描（同一份预测，换 score 阈值重算图片级统计）
+    # ---- threshold sweep over the same predictions, recalibrating image-level stats ----
     sweep = []
     if args.sweep:
         for thr in [float(x) for x in args.sweep.split(',') if x.strip()]:
@@ -810,7 +808,7 @@ def main():
                                            thr, args.iou_thr)
             sweep.append(row)
 
-    # ---------------- 3) 逐图对比 / 出错清单
+    # ---------------- 3) per-image comparison and error lists
     stat = {k: {r['image_id']: r for r in summary[k]['per_image']} for k in keys}
     rows = []
     for im in ALL_IMAGES:
@@ -866,7 +864,7 @@ def main():
         log('  逐图漏检: %s 更少 %d 张 / 更多 %d 张' % (MODELS[b]['short'], fn_better, fn_worse))
         log('  逐图误检: %s 更少 %d 张 / 更多 %d 张' % (MODELS[b]['short'], fp_better, fp_worse))
 
-    # ---------------- 4) 画图
+    # ---------------- 4) figures
     log('\n=== 画图 ===')
     img_root = os.path.join(args.dataset_root, 'images')
     paths = []
@@ -881,18 +879,18 @@ def main():
             return picked
 
         used = set()
-        shown = set()          # fig1~fig4 已经用过的样本，fig5 尽量不重复
-        # (1) Baseline 漏检多、CGF 把目标找回来（主图）
+        shown = set()          # samples already used by fig1..fig4, so fig5 avoids repeating them
+        # (1) baseline misses more and CGF recovers the targets (main figure)
         g_improve = cand(
             lambda r: r['%s_fn' % a] > 0 and r['%s_fn' % b] < r['%s_fn' % a],
             lambda r: (-(r['%s_fn' % a] - r['%s_fn' % b]), r['%s_n_gt' % a],
                        r['%s_fp' % b] - r['%s_fp' % a], r['image_id']), used)
-        # (2) CGF 反而漏检更多（失败案例）
+        # (2) cases where CGF misses more (failures)
         g_worse = cand(
             lambda r: r['%s_fn' % b] > r['%s_fn' % a],
             lambda r: (-(r['%s_fn' % b] - r['%s_fn' % a]), r['%s_n_gt' % b],
                        r['image_id']), used)
-        # (3) 两个模型都漏检（难样本）
+        # (3) both models miss (hard samples)
         g_both = cand(
             lambda r: r['%s_fn' % a] > 0 and r['%s_fn' % b] > 0,
             lambda r: (-(r['%s_fn' % a] + r['%s_fn' % b]), r['%s_n_gt' % a],
@@ -930,11 +928,11 @@ def main():
 
         shown.update(r['image_id'] for r in g_improve + g_worse + g_both)
 
-        # (4) 同一批 GT 上 CGF 的定位 IoU 更大（定位质量对比）
+        # (4) CGF localises better on the same GT (localisation quality)
         iou_sum = {k: 0.0 for k in keys}
         iou_cnt = {k: 0 for k in keys}
         iou_rows = []
-        obj_rows = []          # 每个“两模型都匹配上”的 GT 的 IoU 对比
+        obj_rows = []          # IoU comparison for every GT both models matched
         for im in ALL_IMAGES:
             iid = int(im['id'])
             m_a = match_image(preds_by_id[a][iid], gts_by_id.get(iid, []),
@@ -979,7 +977,7 @@ def main():
                iou_info['n_worse'], iou_info['mean_diff']))
 
         g_iou = [r for r in iou_rows if r['diff'] > 0 and r['n_common'] >= 2]
-        if len(g_iou) < args.n_fig:      # 共同目标太少时放宽
+        if len(g_iou) < args.n_fig:      # relaxed when there are too few shared targets
             g_iou = [r for r in iou_rows if r['diff'] > 0]
         g_iou.sort(key=lambda r: (-r['diff'], -r['n_common'], r['image_id']))
         g_iou = g_iou[:args.n_fig]
@@ -1007,7 +1005,7 @@ def main():
         else:
             log('  [skip] fig4_cgf_higher_iou: 无此类样本')
 
-        # (5) 两个模型差异最大的样本（谁找对了目标、谁漏了，方向都算）
+        # (5) samples where the two models differ most, either direction
         diff_rows = []
         for im in ALL_IMAGES:
             iid = int(im['id'])
@@ -1018,7 +1016,7 @@ def main():
             ga = {g for (_, g, _) in m_a['tp_pairs']}
             gb = {g for (_, g, _) in m_b['tp_pairs']}
             base_only, cgf_only = len(ga - gb), len(gb - ga)
-            flips = base_only + cgf_only          # 两个模型“谁检到”不一致的 GT 数
+            flips = base_only + cgf_only          # GT counts where the two models disagree about detecting it
             fp_gap = abs(len(m_a['fp']) - len(m_b['fp']))
             if flips == 0 and fp_gap == 0:
                 continue
@@ -1042,13 +1040,13 @@ def main():
                summary['diff']['max_flips']))
 
         pool = [r for r in diff_rows if r['image_id'] not in shown]
-        if len(pool) < args.n_diff:   # 不重复的样本不够就退回全量
+        if len(pool) < args.n_diff:   # fall back to the full pool when too few distinct samples
             pool = diff_rows
         g_cgf_more = sorted([r for r in pool if r['direction'] == 'cgf'],
                             key=lambda r: (-r['score'], r['image_id']))
         g_base_more = sorted([r for r in pool if r['direction'] == 'base'],
                              key=lambda r: (-r['score'], r['image_id']))
-        # 两个方向交替取，保证每张图里两边都有
+        # alternate the two directions, so every figure shows both sides
         g_diff, i = [], 0
         while len(g_diff) < args.n_diff:
             added = False
@@ -1061,7 +1059,7 @@ def main():
             i += 1
             if not added:
                 break
-        if len(g_diff) < args.n_diff:             # 某个方向不够，用剩余最大差异补齐
+        if len(g_diff) < args.n_diff:             # top up from the largest remaining gaps
             used_ids = {r['image_id'] for r in g_diff}
             rest = sorted([r for r in pool if r['image_id'] not in used_ids],
                           key=lambda r: (-r['score'], r['image_id']))
@@ -1100,7 +1098,7 @@ def main():
         else:
             log('  [skip] fig5_biggest_difference: 无此类样本')
 
-        # (6) 单个目标 IoU 差距最大的样本
+        # (6) the targets with the largest IoU gap
         if obj_rows:
             summary['obj'] = dict(
                 n_objects=len(obj_rows),
@@ -1112,7 +1110,7 @@ def main():
                 % (summary['obj']['n_objects'], summary['obj']['mean_abs_delta'],
                    summary['obj']['max_abs_delta']))
 
-            # 同一张图只保留差距最大的目标，避免整页都是同一场景
+            # one target per image, so a page does not repeat the same scene
             obj_pool = obj_rows
             if args.obj_dir == 'better':
                 obj_pool = [r for r in obj_rows if r['delta'] > 0]
@@ -1159,7 +1157,7 @@ def main():
         else:
             log('  [skip] fig6_object_iou: 没有共同匹配的目标')
 
-        # (7) 用户指定 id 的样本（--ids 9481,9542,8914,9106）
+        # (7) samples the user asked for (--ids 9481,9542,8914,9106)
         ids = _parse_ids(args.ids)
         if ids:
             by_id = {int(im['id']): im for im in ALL_IMAGES}

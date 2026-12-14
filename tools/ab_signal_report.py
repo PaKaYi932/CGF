@@ -1,17 +1,17 @@
 # -*- coding: utf-8 -*-
-"""汇总同一个 output_dir 里历次对齐信号消融 run 的 best-epoch COCO mAP。
+"""summarise best-epoch COCO mAP across alignment-signal ablation runs in one output_dir.
 
-适用“改 train3.yml 的 ctm_mod_signals 后原地重跑、覆盖同一 output_dir”的流程：
-log.txt 会按 run 追加（epoch 回退 = 新 run），每行带 meta_ctm_mod_signals。
+meant for the workflow where ctm_mod_signals in train3.yml is edited and training rerun into the
+same output_dir: log.txt accumulates per run, a new run showing up as an epoch going backwards,
+with every line carrying meta_ctm_mod_signals.
 
-用法：
-    python tools/ab_signal_report.py                 # 只列带信号标记的 run
-    python tools/ab_signal_report.py --all           # 连没有标记的旧 run 一起列
+usage:
+    python tools/ab_signal_report.py                 # only runs with a signal tag
+    python tools/ab_signal_report.py --all           # include older untagged runs
     python tools/ab_signal_report.py --dir output/xxx
     python tools/ab_signal_report.py --csv result.csv
 
-口径：每个 run 内取 test_coco_eval_bbox[0] 最大的 epoch（best mAP），
-      不是最后一轮；同 run 内 last 通常低约 0.7 mAP。
+protocol: per run take the largest test_coco_eval_bbox[0], the best mAP, not the last epoch.
 """
 import argparse
 import csv
@@ -21,7 +21,7 @@ import sys
 
 DEFAULT_DIR = 'output/gmdetr_r50vd_6x_align_flir_X_train3'
 SIGNAL_ORDER = ('dx', 'dy', 'lam1', 'lam2', 'agree', 'lam')
-NOISE = 0.007          # 同配方 run 间散布实测 ≈0.7 mAP
+NOISE = 0.007          # spread across runs of the same recipe, measured at about 0.7 mAP
 
 
 def load_rows(path):

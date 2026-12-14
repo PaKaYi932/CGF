@@ -16,7 +16,7 @@ from huggingface_hub import PyTorchModelHubMixin, hf_hub_download
 
 from .modules import (
     SynapseUNET, Squeeze, SuperLinear, LearnableFourierPositionalEncoding, MultiLearnableFourierPositionalEncoding, CustomRotationalEmbedding, CustomRotationalEmbedding1D)
-from .utils import compute_normalized_entropy   # 原版确定性函数
+from .utils import compute_normalized_entropy   # deterministic helper from the reference
 
 from .constants import (
     VALID_NEURON_SELECT_TYPES,
@@ -26,27 +26,29 @@ from .constants import (
 
 
 # ============================================================================
-# 任务逻辑（这个文件到底做什么）
-#   这个 CTM 是【一个单独的"模态偏移方向"判定单元】（5 类：0=不偏移 1=上 2=下 3=左 4=右）：
-#   它不预测偏移量，也不改动任何特征——检测分支看到的始终是原始 proj_feats。
+# what this file does
+#   this CTM is a standalone 'which way is the modality offset' unit with 6 logits, i.e. two
+#   axes of 3 classes each (per axis 0 = no shift, 1 = negative, 2 = positive). it predicts no
+#   magnitude and changes no feature; the detection branch always sees the raw proj_feats.
 #
-#   计算沿用原版 ctm.py，只把"单路图像"换成"rgb/ir 两路特征"：
-#     compute_features : 两路各自 (特征 + 位置编码) → flatten → kv_proj(Linear+LayerNorm)
-#                        → kv_rgb / kv_ir（各自 [B, L, d_input]，【不拼接】）
-#                        同一空间位置的两路 token 共用同一个位置编码（同一坐标架）
-#     循环 n_iter 步    : q        = q_proj(synchronisation_action)          # 单 query（由循环状态产生）
-#                        read_ir  = attention_ir (q, kv_ir , kv_ir )       # 同一 query 读 IR
-#                        read_rgb = attention_rgb(q, kv_rgb, kv_rgb)       # 同一 query 读 RGB
+#   the computation follows the reference ctm.py, with one image replaced by rgb/ir:
+#     compute_features : each modality (features + positional encoding) -> flatten -> kv_proj
+#                        -> kv_rgb / kv_ir, each [B, L, d_input] and never concatenated. both
+#                        modalities take the same positional code per spatial position, since
+#                        they live in one coordinate frame
+#     per iteration    : q        = q_proj(synchronisation_action)   # one query from the state
+#                        read_ir  = attention_ir (q, kv_ir , kv_ir)   # same query reads IR
+#                        read_rgb = attention_rgb(q, kv_rgb, kv_rgb)   # same query reads RGB
 #                        state    = synapses(cat([read_rgb, read_ir, activated_state]))
 #                        activated_state = trace_processor(state_trace)
-#                        s_out    = compute_synchronisation(activated_state)  # out 同步表征
-#                        每步      predictions[:, :, t] = output_projector(s_out)   # n_classes=5
-#                                  certainties[:, :, t] = compute_certainty(...)    # 1−归一化熵
-#   注意：注意力【没有任何直接监督】（没有位置/对应关系监督），唯一监督在最终的 5 类预测上，
-#         所以注意力的分化/涌现只能作为副产品出现（与原版 CTM 一致）。
-#   输出：predictions[B, 5, n_iter] = 每步 5 类方向 logits
-#         certainties[B, 2, n_iter]、synchronisation_out（与原版返回形式一致）
-#   监督：只有"方向类别"的逐步 CrossEntropy（hybrid_encoder.get_ctm_losses）
+#                        s_out    = compute_synchronisation(activated_state)
+#                        predictions[:, :, t] = output_projector(s_out)
+#                        certainties[:, :, t] = compute_certainty(...)  # 1 - normalised entropy
+#   the attention has no direct supervision, so its specialisation can only emerge as a
+#   by-product of the step-wise cross entropy on the direction classes.
+#   outputs: predictions [B, n_classes, n_iter], certainties [B, 2, n_iter] and the final
+#   synchronisation representation, matching the reference return signature
+#   supervision: step-wise cross entropy over direction classes, in hybrid_encoder.get_ctm_losses
 # ============================================================================
 
 
@@ -133,10 +135,10 @@ class ContinuousThoughtMachine(nn.Module, PyTorchModelHubMixin):
                  dropout_nlm=None,
                  neuron_select_type='random-pairing',
                  n_random_pairing_self=0,
-                 n_classes=6,          # 对齐任务总 logits = 2×3（前3=dx: 左/0/右，后3=dy: 上/0/下）
-                 align_label_smooth=0.05,  # CE 的标签平滑（原版也是逐 tick CrossEntropy）
-                 n_blocks=4,           # C3 按 2x2 切成 4 块，每块按一个 C4 处理（1600 token/块）
-                 points_per_block=64,  # 每块用均匀网格取 64 个"神经点"（8x8），4 块共 256 个
+                 n_classes=6,          # total logits = 2 x 3 (first 3 dx: left/0/right, last 3 dy)
+                 align_label_smooth=0.05,  # CE label smoothing, as in the reference per-tick CE
+                 n_blocks=4,           # split C3 2x2 into 4 blocks, each handled like one C4
+                 points_per_block=64,  # 64 neural points per block on a uniform 8x8 grid, 256 total
                  ):
         super(ContinuousThoughtMachine, self).__init__()
 
@@ -162,47 +164,50 @@ class ContinuousThoughtMachine(nn.Module, PyTorchModelHubMixin):
         self.set_initial_rgb()
         self.set_backbone()
         self.positional_embedding = self.get_positional_embedding(d_backbone)
-        # 位置编码的可学习尺度：坐标码与内容无关，尺度太大就会把内容特征淹掉
-        # （注意力变成纯位置驱动、读数又退回置换不变）；太小则方向读不出来。
-        # 交给训练自己找平衡（诊断键 ctm_pe_scale）。
+        # learnable scale for the positional code: the code is content-independent, so too large a
+        # scale drowns the content and attention becomes purely positional (the readout collapses
+        # back to permutation invariance), while too small makes the direction unreadable.
+        # training finds the balance (diagnostic key ctm_pe_scale)
         self.pe_scale = nn.Parameter(torch.tensor(1.0))
-        # --- 诊断开关（测试工具用）---
-        # keep_attn_maps=True 时，forward 会逐 tick 保存【完整】注意力图（IR/RGB 各 [B,1,H3,W3]）
-        # 到 _attn_maps_*_all。训练时务必保持 False，否则 16 个 tick 的计算图全留着会爆显存。
+        # --- diagnostic switches, used by the test tools ---
+        # with keep_attn_maps=True forward stores the full attention map of every tick (IR and RGB,
+        # each [B,1,H3,W3]) in _attn_maps_*_all. keep it False while training: holding 16 ticks of
+        # graph at once will exhaust GPU memory
         self.keep_attn_maps = False
         self._attn_maps_ir_all = []
         self._attn_maps_rgb_all = []
-        # 与原版一致：kv 投影 = LazyLinear + LayerNorm（rgb/ir 各一份，投影不共享）
-        self.kv_rgb_proj = nn.Sequential(nn.LazyLinear(self.d_input)) if heads else None    # 去掉LayerNorm
+        # as in the reference: the kv projection is LazyLinear plus LayerNorm, one per modality
+        self.kv_rgb_proj = nn.Sequential(nn.LazyLinear(self.d_input)) if heads else None    # no LayerNorm
         self.kv_ir_proj = nn.Sequential(nn.LazyLinear(self.d_input)) if heads else None
-        # 改进2：双向跨模态注意力 —— RGB 神经元用自己的 query 读 IR，IR 神经元用自己的 query 读 RGB
+        # bidirectional cross-modal attention: RGB neurons read IR and the reverse
         self.q_proj_rgb = nn.LazyLinear(self.d_input) if heads else None
         self.q_proj_ir = nn.LazyLinear(self.d_input) if heads else None
         self.cross_attn_rgb2ir = nn.MultiheadAttention(self.d_input, heads, dropout, batch_first=True) if heads else None
         self.cross_attn_ir2rgb = nn.MultiheadAttention(self.d_input, heads, dropout, batch_first=True) if heads else None
-        self.n_classes = n_classes                     # 对齐总 logits（本任务 = 6 = 2×3）
+        self.n_classes = n_classes                     # total alignment logits (6), i.e. 2 x 3
         assert self.n_classes % 2 == 0, '双头输出需要 n_classes 为偶数'
-        self.n_axis_classes = self.n_classes // 2      # 每轴 3 类：0=无 1=负(左/上) 2=正(右/下)
+        self.n_axis_classes = self.n_classes // 2      # 3 per axis: 0 = none, 1 = negative, 2 = positive
 
-        # --- C3 分块（把 C3 当 4 个 C4 输入）---
-        # C3(stride 8, 640 输入 → 80x80 = 6400 token) 整张做注意力的话 token 数是 C4 的 4 倍；
-        # 这里按 2x2 切成 4 块，每块 40x40 = 1600 token，与原来的 C4 完全同规模，
-        # 于是每块复用同一套 C4 通路（双向交叉注意力）。
-        # 再每块用【均匀网格】取 points_per_block 个位置上的注意力响应作为"神经点"，
-        # 4 块的点拼接成 n_points 维，作为突触(synapses)的输入（替换原来的 read）。
+        # --- blocking of C3, so that it looks like 4 C4 inputs ---
+        # a full C3 pass (stride 8, 640 input -> 80x80 = 6400 tokens) has 4x the tokens of C4, so
+        # C3 is split 2x2 into 4 blocks of 40x40 = 1600 tokens, the original C4 scale, which lets
+        # every block reuse the same bidirectional cross-attention path. a uniform grid then
+        # samples points_per_block attention responses per block as 'neural points', and the 4
+        # blocks concatenate into n_points, feeding the synapses in place of the original read
         assert n_blocks in (1, 4), 'n_blocks 只支持 1(整张) 或 4(2x2)'
         self.n_blocks = int(n_blocks)
         self.points_per_block = int(points_per_block)
         self.n_points = self.n_blocks * self.points_per_block
         _g = int(round(math.sqrt(self.points_per_block)))
         assert _g * _g == self.points_per_block, 'points_per_block 必须是完全平方数（64 → 8x8）'
-        self.attn_grid = _g * (2 if self.n_blocks == 4 else 1)   # 采样点在整图上的粗网格边长
+        self.attn_grid = _g * (2 if self.n_blocks == 4 else 1)   # side of the coarse sample grid
         print('CTM: C3 分块 n_blocks=%d, 每块点=%d, 共 %d 点, 粗网格 %dx%d' % (
             self.n_blocks, self.points_per_block, self.n_points, self.attn_grid, self.attn_grid))
-        self.align_label_smooth = align_label_smooth   # CE 标签平滑
+        self.align_label_smooth = align_label_smooth   # CE label smoothing
 
         # --- Core CTM Modules ---
-        # 改进1：模态分离的神经元 —— d_model 拆成 RGB 半区(前) 与 IR 半区(后)，各用独立突触更新
+        # modality-separated neurons: d_model splits into an RGB half (front) and an IR half
+        # (back), each updated by its own synapses
         assert d_model % 2 == 0, '模态分离需要 d_model 为偶数'
         self.mod_split = d_model // 2
         assert self.mod_split >= self.n_synch_out, '半区宽度 < n_synch_out'
@@ -231,10 +236,11 @@ class ContinuousThoughtMachine(nn.Module, PyTorchModelHubMixin):
         else:
             self._setup_modality_synch(self.n_synch_out, only_out=True)
 
-        # --- Output Processing（双头：前 3 = dx 轴，后 3 = dy 轴，各 3 类）---
-        # 读数头前先 LayerNorm：实测 ‖s‖ ≈ 0.009 而 output_projector 的 bias ≈ 0.09，
-        # 导致 logits 几乎全是 bias、与输入无关（s→logits 这一步掉了 94 倍）。
-        # 归一化后 logits 由 s 的【方向】驱动，s 里 ~1% 的输入信息才不会被幅度淹没。
+        # output processing: two heads, first 3 logits for dx and last 3 for dy
+        # LayerNorm before the readout head: measured ||s|| was about 0.009 while the projector bias
+        # was about 0.09, so the logits were almost pure bias and independent of the input (a factor
+        # of 94 was lost between s and the logits). normalising lets the direction of s drive the
+        # logits, so the ~1% of input information in s is not swamped by its magnitude
         self.readout_dim = self.synch_representation_size_out \
             + 2 * self.synch_representation_size_action
         self.out_norm = nn.LayerNorm(self.readout_dim)
@@ -317,7 +323,7 @@ class ContinuousThoughtMachine(nn.Module, PyTorchModelHubMixin):
             n_synch = self.n_synch_action
             neuron_indices_left = self.action_ir_neuron_indices_left
             neuron_indices_right = self.action_ir_neuron_indices_right
-        elif synch_type == 'out':  # 跨模态：RGB[i] × IR[i]
+        elif synch_type == 'out':  # cross-modal: RGB[i] x IR[i]
             n_synch = self.n_synch_out
             neuron_indices_left = self.out_neuron_indices_left
             neuron_indices_right = self.out_neuron_indices_right
@@ -359,18 +365,20 @@ class ContinuousThoughtMachine(nn.Module, PyTorchModelHubMixin):
         return synchronisation, decay_alpha, decay_beta
 
     def compute_features(self, f_rgb, f_ir):
-        """把两路输入各自变成 4 组 key/value token（C3 按 2x2 切，每块按一个 C4 处理）。
+        """turn both inputs into 4 groups of key/value tokens: C3 split 2x2, one C4 each.
 
-        两路各自 (特征 + 位置编码) → flatten → kv_proj → 按 2x2 拆成 n_blocks 组。
+        each modality (features + positional encoding) -> flatten -> kv_proj -> n_blocks groups.
 
-        ★ 位置编码必须开（ctm_pe != none）：读数是"单个 query 对 token 集合的加权平均"，
-          对 token 的排列完全不变。若 token 的值里不含坐标，那么把同一内容平移 +d 与 −d
-          得到的是【同一个 token 多重集】→ 读数逐位相同 → 位移的"方向"在表示层就不存在
-          （实测 pe_scale=0 时方向可分性精确为 0.0000）。
-          坐标码在【整张 C3】上算，所以 4 块之间的坐标是全局唯一的，拼起来仍是同一坐标架。
+        positional encoding must be on (ctm_pe != none): the readout is one query's weighted
+        average over the token set, which is invariant to their order. without coordinates in the
+        token values, the same content shifted by +d and by -d is the same token multiset, so the
+        readout is identical and the direction of the shift does not exist in the representation
+        at all (measured direction separability is exactly 0.0000 when pe_scale is 0). the code is
+        computed over the whole C3, so it is globally unique across the 4 blocks and their
+        concatenation stays in one coordinate frame.
 
         Returns:
-            kv_rgb / kv_ir: [B, n_blocks, Lb, d]，Lb = (H/2)*(W/2)（每块 1600 @640 输入）
+            kv_rgb / kv_ir: [B, n_blocks, Lb, d] with Lb = (H/2)*(W/2), 1600 per block at 640
         """
         rgb_pos_emb = self.positional_embedding(f_rgb)
         ir_pos_emb = self.positional_embedding(f_ir)
@@ -379,7 +387,7 @@ class ContinuousThoughtMachine(nn.Module, PyTorchModelHubMixin):
         return kv_rgb, kv_ir
 
     def _to_block_kv(self, f, proj):
-        """[B,C,H,W] → (特征+PE) → flatten → proj → [B, n_blocks, H/2*W/2, d]。"""
+        """[B,C,H,W] -> (features + PE) -> flatten -> proj -> [B, n_blocks, H/2*W/2, d]."""
         B, C, H, W = f.shape
         assert H % 2 == 0 and W % 2 == 0, 'C3 的 H/W 需为偶数才能 2x2 切块'
         tk = proj(f.flatten(2).transpose(1, 2))                    # [B, H*W, d]
@@ -392,16 +400,16 @@ class ContinuousThoughtMachine(nn.Module, PyTorchModelHubMixin):
         return tk
 
     def grid_indices(self, hb, wb, device):
-        """块内【均匀网格采样】出 points_per_block 个位置（一维索引）。
-        4 块的采样点并起来，正好覆盖整张 C3 的一张粗网格（attn_grid x attn_grid）。"""
+        """uniform-grid sampling of points_per_block positions inside a block, as 1-D indices.
+        the points of the 4 blocks tile one coarse attn_grid x attn_grid grid over the whole C3."""
         g = int(round(math.sqrt(self.points_per_block)))
         ys = torch.linspace(0, hb - 1, g, device=device).round().long()      # [g]
         xs = torch.linspace(0, wb - 1, g, device=device).round().long()      # [g]
         return (ys.unsqueeze(1) * wb + xs.unsqueeze(0)).reshape(-1)          # [g*g]
 
     def _add_pe(self, f, pe):
-        """把位置编码加到特征图上（带可学习尺度 pe_scale，避免坐标码淹没内容特征）。
-        pe 在 'none' 时是常数 0；H != W 时把坐标码插值到特征图尺寸。"""
+        """add the positional code to the feature map, with a learnable scale so the code does not
+        drown the content. pe is a constant 0 for 'none'; when H != W the code is interpolated."""
         if not torch.is_tensor(pe):
             return f
         if pe.shape[-2:] != f.shape[-2:]:
@@ -412,11 +420,11 @@ class ContinuousThoughtMachine(nn.Module, PyTorchModelHubMixin):
 
     def compute_certainty(self, current_prediction):
         """
-        Compute the certainty of the current prediction（双头：两轴各 3 类熵取平均）。
+        certainty of the current prediction, averaged over the 3-class entropy of both axes.
 
-        certainty = 1 − normalized entropy；按原版 stack((ne, 1−ne), −1) 返回。
-        Args:    current_prediction [B, n_classes=6]（前 3 = dx，后 3 = dy）
-        Returns: [B, 2]，第 0 列 = 归一化熵（两轴平均），第 1 列 = 确定性
+        certainty = 1 - normalised entropy, returned as the reference's stack((ne, 1 - ne), -1).
+        Args:    current_prediction [B, n_classes=6], first 3 for dx and last 3 for dy
+        Returns: [B, 2], column 0 = normalised entropy (mean of both axes), column 1 = certainty
         """
         B = current_prediction.size(0)
         ne_x = compute_normalized_entropy(current_prediction[:, :self.n_axis_classes], reduction=None)
@@ -425,7 +433,7 @@ class ContinuousThoughtMachine(nn.Module, PyTorchModelHubMixin):
         return torch.stack((ne, 1 - ne), -1)                                      # [B, 2]
 
     def align_step_confidence(self, logits=None):
-        """逐步确定性 [B, n_iter] = 1 − 归一化熵（dx/dy 两轴各 3 类熵取平均）。"""
+        """per-step certainty [B, n_iter] = 1 - normalised entropy, averaged over both axes."""
         z = self._misalign_all if logits is None else logits          # [B, n_classes=6, n_iter]
         B, _, T = z.shape
         z = z.permute(0, 2, 1)                                       # [B, T, 6]
@@ -618,9 +626,10 @@ class ContinuousThoughtMachine(nn.Module, PyTorchModelHubMixin):
         return neuron_indices_left.to(device), neuron_indices_right.to(device)
 
     def _setup_modality_synch(self, n_synch, only_out=False):
-        """改进1：模态分离的同步。
-        action_rgb / action_ir : 各自半区内部的随机配对（分别驱动 q_rgb / q_ir）
-        out                    : RGB[i] × IR[i] 的跨模态配对（对齐读数 s_cross）
+        """modality-separated synchronisation.
+
+        action_rgb / action_ir : random pairing inside each half, driving q_rgb / q_ir
+        out                    : cross-modal pairing RGB[i] x IR[i], the alignment readout s_cross
         """
         m = self.mod_split
         dev = self.start_activated_state.device
@@ -638,10 +647,10 @@ class ContinuousThoughtMachine(nn.Module, PyTorchModelHubMixin):
         for name, l, r in streams:
             self.register_buffer(f'{name}_neuron_indices_left', l.to(dev))
             self.register_buffer(f'{name}_neuron_indices_right', r.to(dev))
-            # decay 初始 0（已取消 0.5 初始化）→ r = exp(0) = 1.0，即原版 CTM 的默认
-            # （无限记忆）。这是可学习参数，训练中想遗忘就能自己把 r 压下来。
-            # 注意：这里必须用循环变量 name / n_synch；synch_type 与
-            # synch_representation_size 是 set_synchronisation_parameters 里的变量，本方法没有。
+            # decay starts at 0 (the 0.5 init was dropped), so r = exp(0) = 1.0, the reference
+            # default of unlimited memory. it is learnable, so training can lower r whenever it wants
+            # to forget. note this method must use the loop variables name and n_synch; synch_type and
+            # synch_representation_size belong to set_synchronisation_parameters and do not exist here
             self.register_parameter(f'decay_params_{name}', nn.Parameter(torch.zeros(n_synch)))
 
     def get_neuron_select_type(self):
@@ -679,8 +688,9 @@ class ContinuousThoughtMachine(nn.Module, PyTorchModelHubMixin):
             assert self.d_model >= (self.n_synch_out + self.n_synch_action), \
                 "d_model must be >= n_synch_out + n_synch_action for neuron subsets"
 
-        # 原版这条断言针对"CTM 自带 backbone"的场景；本仓库的输入是外部投影好的 4D 特征图，
-        # 位置编码直接作用在特征图上（同一模块作用于两路 → 同坐标架共用同一位置码），因此允许。
+        # the reference asserts this for its own backbone, but here the input is an already
+        # projected 4D feature map and the positional encoding acts directly on it (one module over
+        # two modalities, sharing one code because they share a frame), so it is allowed
         if self.backbone_type == 'none' and self.positional_embedding_type != 'none':
             assert self.positional_embedding_type in VALID_POSITIONAL_EMBEDDING_TYPES, \
                 f'Invalid positional_embedding_type: {self.positional_embedding_type}'
@@ -698,28 +708,30 @@ class ContinuousThoughtMachine(nn.Module, PyTorchModelHubMixin):
         return synch_representation_size
 
     def forward(self, f_rgb, f_ir):
-        """交叉注意力版 forward：其余计算（synapses / NLM / 同步 / 读数）与 ctm.py 一致。
+        """cross-attention forward; synapses, NLM, synchronisation and readout as in ctm.py.
 
         Args:
-            f_rgb / f_ir: [B, C, H, W]，同尺度同通道（本仓库传 ctm_level 层的 1x1 投影特征）
+            f_rgb / f_ir: [B, C, H, W] at the same scale and width, i.e. the 1x1 projection of the
+                ctm_level features in this repo
 
         Returns:
-            predictions [B, n_classes, n_iter]：每步 5 类方向 logits
-            certainties [B, 2, n_iter]：每步 (归一化熵, 确定性)
-            synchronisation_out：最后一步的 out 同步表征
-        另存 self.align_info（逐步的跨模态对齐信息，供下游取用）：
-            read_rgb / read_ir [B, d, n_iter]：同一个 query 分别读 RGB / IR 得到的内容
-            attn_rgb / attn_ir [B, L, n_iter]：对应的逐位置注意力图（对应关系）
+            predictions [B, n_classes, n_iter]: direction logits per step
+            certainties [B, 2, n_iter]: (normalised entropy, certainty) per step
+            synchronisation_out: the out synchronisation state from the last step
+
+        also stores self.align_info for downstream use:
+            read_rgb / read_ir [B, d, n_iter]: what the shared query read from each modality
+            attn_rgb / attn_ir [B, L, n_iter]: the matching per-position attention maps
         """
         B = f_rgb.size(0)
         device = f_rgb.device
 
-        # --- Featurise Input Data（两路各自投影，不拼接）---
-        kv_rgb, kv_ir = self.compute_features(f_rgb, f_ir)                        # 各 [B, L, d_input]
+        # --- featurise the inputs: each modality is projected on its own, never concatenated ---
+        kv_rgb, kv_ir = self.compute_features(f_rgb, f_ir)                        # each [B, L, d_input]
         if self.keep_attn_maps:
             self._attn_maps_ir_all, self._attn_maps_rgb_all = [], []
         _hb, _wb = f_rgb.shape[2] // 2, f_rgb.shape[3] // 2
-        self._sel = self.grid_indices(_hb, _wb, device)      # [points_per_block] 块内采样位置
+        self._sel = self.grid_indices(_hb, _wb, device)      # [points_per_block] sample positions
         assert self._sel.numel() == self.points_per_block
 
         # --- Initialise Recurrent State ---
@@ -730,16 +742,17 @@ class ContinuousThoughtMachine(nn.Module, PyTorchModelHubMixin):
         predictions = torch.empty(B, self.n_classes, self.iterations, device=device, dtype=torch.float32)
         certainties = torch.empty(B, 2, self.iterations, device=device, dtype=torch.float32)
         self._synch_all = torch.empty(B, self.synch_representation_size_out, self.iterations,
-                                      device=device, dtype=torch.float32)         # 可视化
+                                      device=device, dtype=torch.float32)         # for visualisation
         self._read_rgb_all = torch.empty(B, self.d_input, self.iterations, device=device, dtype=torch.float32)
         self._read_ir_all = torch.empty(B, self.d_input, self.iterations, device=device, dtype=torch.float32)
-        # 注意力诊断量存【采样出的神经点】（n_points = 4 块 x 8x8 = 256），
-        # 4 块的采样点在整图上拼成 attn_grid x attn_grid 的粗网格（可视化 reshape 用）
+        # attention diagnostics are kept for the sampled neural points (n_points = 4 blocks x 8x8 =
+        # 256); across blocks those points form the coarse attn_grid x attn_grid grid that
+        # visualisation reshapes into
         self._attn_rgb_all = torch.empty(B, self.n_points, self.iterations, device=device, dtype=torch.float32)
         self._attn_ir_all = torch.empty(B, self.n_points, self.iterations, device=device, dtype=torch.float32)
         self._cross_diff_all = torch.empty(B, self.d_input, self.iterations, device=device, dtype=torch.float32)
 
-        # --- Initialise Recurrent Synch Values（三路）---
+        # --- initialise the three recurrent synch values ---
         decay_alpha_rgb, decay_beta_rgb = None, None
         decay_alpha_ir, decay_beta_ir = None, None
         for _p in (self.decay_params_action_rgb, self.decay_params_action_ir, self.decay_params_out):
@@ -754,18 +767,19 @@ class ContinuousThoughtMachine(nn.Module, PyTorchModelHubMixin):
         # --- Recurrent Loop  ---
         for stepi in range(self.iterations):
 
-            # --- 各模态的同步（模态内）→ 各自的 query ---
+            # --- per-modality (intra-modal) synchronisation, giving each half its own query ---
             s_rgb, decay_alpha_rgb, decay_beta_rgb = self.compute_synchronisation(
                 activated_state, decay_alpha_rgb, decay_beta_rgb, r_rgb, synch_type='action_rgb')
             s_ir, decay_alpha_ir, decay_beta_ir = self.compute_synchronisation(
                 activated_state, decay_alpha_ir, decay_beta_ir, r_ir, synch_type='action_ir')
 
-            # --- 双向跨模态注意力【逐块】：4 块各自按一个 C4 处理，共享同一个 query ---
+            # --- bidirectional cross-modal attention per block: each block is one C4 and they
+            # share the same query ---
             q_rgb = self.q_proj_rgb(s_rgb) .unsqueeze(1)     # [B,1,d]
             q_ir = self.q_proj_ir(s_ir).unsqueeze(1)
             _pts_ir, _pts_rgb, _rd_ir, _rd_rgb = [], [], [], []
-            _map_ir = []                                            # 每块的完整 IR 注意力图（辅助检测头用）
-            _map_rgb = []                                           # 每块的完整 RGB 注意力图（诊断用）
+            _map_ir = []                                            # full IR map of this block (aux head)
+            _map_rgb = []                                           # full RGB map of this block (diagnostics)
             for _bi in range(self.n_blocks):
                 _kvi = kv_ir[:, _bi]                                # [B, Lb, d]
                 _kvr = kv_rgb[:, _bi]
@@ -773,7 +787,7 @@ class ContinuousThoughtMachine(nn.Module, PyTorchModelHubMixin):
                                                       average_attn_weights=False, need_weights=True)
                 _r_rgb, _w_rgb = self.cross_attn_ir2rgb(q_ir, _kvr, _kvr,
                                                         average_attn_weights=False, need_weights=True)
-                # 神经点 = 块内【均匀网格】位置上的注意力响应（沿头平均）
+                # neural points are the attention responses at the grid positions
                 _a_ir = _w_ir.mean(dim=1)[:, 0, :]                  # [B, Lb]
                 _a_rgb = _w_rgb.mean(dim=1)[:, 0, :]
                 _pts_ir.append(_a_ir[:, self._sel])                 # [B, points_per_block]
@@ -782,34 +796,36 @@ class ContinuousThoughtMachine(nn.Module, PyTorchModelHubMixin):
                 _map_rgb.append(_a_rgb)
                 _rd_ir.append(_r_ir.squeeze(1))
                 _rd_rgb.append(_r_rgb.squeeze(1))
-            # 完整 IR 注意力图：4 块 hb×wb 拼回 C3 网格 [B,1,H3,W3]。
-            # 每次 tick 覆盖 → 只保留最后一个 tick 的计算图（省显存，且经 q 依赖全部历史）。
-            # 供 hybrid_encoder 的辅助检测头使用（检测损失由此直达注意力）。
+            # the full IR attention map: 4 blocks of hb x wb tile back into the C3 grid [B,1,H3,W3],
+            # overwritten each tick, so only the last tick keeps its graph (saves memory, and the
+            # query already depends on every earlier tick). consumed by the auxiliary detection head
+            # in hybrid_encoder, which lets the detection loss reach attention directly
             def _tile(maps):
                 return torch.stack([_a.reshape(B, _hb, _wb) for _a in maps], dim=1 \
                     ).reshape(B, 2, 2, _hb, _wb).permute(0, 1, 3, 2, 4).reshape(B, 1, 2 * _hb, 2 * _wb)
             self._attn_map_ir = _tile(_map_ir)
             self._attn_map_rgb = _tile(_map_rgb)
-            if self.keep_attn_maps:      # 诊断：逐 tick 留一份完整图（测试工具会打开）
+            if self.keep_attn_maps:      # diagnostics: one full map per tick, enabled by the test tools
                 self._attn_maps_ir_all.append(self._attn_map_ir)
                 self._attn_maps_rgb_all.append(self._attn_map_rgb)
             pts_ir = torch.cat(_pts_ir, dim=-1)                     # [B, n_points] = [B, 256]
             pts_rgb = torch.cat(_pts_rgb, dim=-1)
-            read_from_ir = torch.stack(_rd_ir, 0).mean(0)           # [B, d]（块内平均，仅诊断/记录）
+            read_from_ir = torch.stack(_rd_ir, 0).mean(0)           # [B, d], within-block mean, diagnostics only
             read_from_rgb = torch.stack(_rd_rgb, 0).mean(0)
 
-            # --- 改进1：只更新对应模态的神经元；突触输入 = 【4 块神经点拼接】(替换原 read)---
+            # --- update only the matching modality's neurons; the synapse input is the
+            # concatenation of the 4 blocks' neural points, replacing the original read ---
             state_rgb = self.synapses_rgb(torch.cat([pts_ir, activated_state[:, :self.mod_split]], dim=-1))
             state_ir = self.synapses_ir(torch.cat([pts_rgb, activated_state[:, self.mod_split:]], dim=-1))
             state = torch.cat([state_rgb, state_ir], dim=-1)      # [B, d_model]
             state_trace = torch.cat((state_trace[:, :, 1:], state.unsqueeze(-1)), dim=-1)
             activated_state = self.trace_processor(state_trace)
 
-            # --- 跨模态同步（RGB×IR）→ 对齐读数 ---
+            # --- cross-modal synchronisation (RGB x IR), which gives the alignment readout ---
             s_cross, decay_alpha_out, decay_beta_out = self.compute_synchronisation(
                 activated_state, decay_alpha_out, decay_beta_out, r_out, synch_type='out')
 
-            # --- Get Predictions and Certainties（读数 = 跨模态同步 + 两路模态内同步）---
+            # --- predictions and certainties from the cross-modal plus both intra-modal states ---
             readout = self.out_norm(torch.cat([s_cross, s_rgb, s_ir], dim=-1))   # [B, readout_dim]
             current_prediction = self.output_projector(readout)
             current_certainty = self.compute_certainty(current_prediction)
@@ -817,11 +833,11 @@ class ContinuousThoughtMachine(nn.Module, PyTorchModelHubMixin):
             predictions[..., stepi] = current_prediction
             certainties[..., stepi] = current_certainty
             self._synch_all[..., stepi] = s_cross
-            self._read_rgb_all[..., stepi] = read_from_rgb        # IR 的 query 读 RGB（块内平均）
-            self._read_ir_all[..., stepi] = read_from_ir          # RGB 的 query 读 IR（块内平均）
+            self._read_rgb_all[..., stepi] = read_from_rgb        # IR's query reads RGB, within-block mean
+            self._read_ir_all[..., stepi] = read_from_ir          # RGB's query reads IR, within-block mean
             self._cross_diff_all[..., stepi] = read_from_ir - read_from_rgb
-            self._attn_rgb_all[..., stepi] = pts_ir               # 4 块的神经点（RGB→IR 响应）
-            self._attn_ir_all[..., stepi] = pts_rgb               # 4 块的神经点（IR→RGB 响应）
+            self._attn_rgb_all[..., stepi] = pts_ir               # neural points (RGB->IR response)
+            self._attn_ir_all[..., stepi] = pts_rgb               # neural points (IR->RGB response)
 
         self._misalign_all = predictions
 
@@ -831,7 +847,7 @@ class ContinuousThoughtMachine(nn.Module, PyTorchModelHubMixin):
 
     @property
     def align_info(self):
-        """跨模态对齐信息（最后一步），供下游取用（本仓库检测通路不消费，只暴露）。"""
+        """cross-modal alignment information from the last step, exposed for downstream use."""
         return {'read_rgb': self._read_rgb_all[..., -1], 'read_ir': self._read_ir_all[..., -1],
                 'attn_rgb': self._attn_rgb_all[..., -1], 'attn_ir': self._attn_ir_all[..., -1],
                 'cross_diff': self._cross_diff_all[..., -1],

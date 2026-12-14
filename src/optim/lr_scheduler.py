@@ -1,11 +1,12 @@
-"""余弦退火学习率（带线性 warmup），epoch 粒度。
+"""Cosine-annealed learning rate with linear warmup, stepped per epoch.
 
-为什么不用 torch 自带的 CosineAnnealingLR：
-  1) T_max 必须等于总轮数，而本仓库的 epoches 写在多个配置里（72 / 120 / 1），
-     写死在共享 include 里必然对不上；这里 T_max 由 YAMLConfig 自动传入 epoches。
-  2) 没有 warmup：大 batch + 大 lr 从第 0 轮就满速，前期容易抖；这里先线性升 5 轮。
-  3) 本仓库 optimizer 有 4 个参数组（backbone / encoder-wd / decoder-wd / 其余），
-     下限用"比例"而不是绝对 lr，才能保持 backbone:head = 1:5 的比例不变。
+why not torch's own CosineAnnealingLR:
+  1) T_max must equal the total epoch count, and `epoches` differs per config
+     (72 / 120 / 1), so a hard-coded value in a shared include never matches;
+     here YAMLConfig passes `epoches` in as total_epochs instead
+  2) it has no warmup, so a big batch and a big lr go full speed from epoch 0
+  3) the optimizer has four param groups (backbone / encoder-wd / decoder-wd /
+     rest) and the floor is a ratio, which keeps backbone:head = 1:5 intact
 """
 import math
 
@@ -23,15 +24,15 @@ _BaseScheduler = getattr(_torch_lrs, 'LRScheduler', _torch_lrs._LRScheduler)
 
 @register
 class CosineAnnealingWarmupLR(_BaseScheduler):
-    """linearly warm up for `warmup_epochs`, then cosine-anneal to `eta_min_ratio * base_lr`.
+    """linear warmup for `warmup_epochs`, then cosine annealing down to `eta_min_ratio * base_lr`.
 
     Args:
-        optimizer:        优化器（可多参数组，各组按自身 base_lr 等比缩放）
-        total_epochs:     总轮数；None/0 时由 YAMLConfig 自动填 epoches
-        warmup_epochs:    线性 warmup 的轮数（超过总轮数时自动收缩）
-        eta_min_ratio:    结束时 lr 相对初始值的比例（0.01 = 1%）
-        warmup_start_ratio: warmup 起始 lr 相对初始值的比例
-        last_epoch:       由基类管理（resume 时从 checkpoint 恢复）
+        optimizer: per-group scaling, each group anneals from its own base_lr
+        total_epochs: total epochs; YAMLConfig fills in `epoches` when None/0
+        warmup_epochs: length of the linear warmup, shrunk if the run is shorter
+        eta_min_ratio: final lr as a fraction of the initial lr (0.01 = 1%)
+        warmup_start_ratio: first lr as a fraction of the initial lr
+        last_epoch: managed by the base class, restored from a checkpoint on resume
     """
 
     def __init__(self, optimizer, total_epochs=None, warmup_epochs=5,
@@ -41,7 +42,7 @@ class CosineAnnealingWarmupLR(_BaseScheduler):
         self.eta_min_ratio = float(eta_min_ratio)
         self.warmup_start_ratio = float(warmup_start_ratio)
 
-        # 总轮数比 warmup 还短（例如 1 轮的冒烟）时，退化为"全程满速 + 余弦"
+        # run shorter than warmup (a 1-epoch smoke test, say) => full lr plus cosine
         if self.total_epochs > 0:
             self.warmup_epochs = min(self.warmup_epochs, max(self.total_epochs - 1, 0))
 
@@ -51,13 +52,13 @@ class CosineAnnealingWarmupLR(_BaseScheduler):
         e = self.last_epoch
         w = self.warmup_epochs
 
-        # 阶段 1：线性 warmup（e = 0 时不用满速 lr）
+        # phase 1: linear warmup, so e = 0 does not start at full lr
         if w > 0 and e < w:
             t = float(e + 1) / float(w)
             factor = self.warmup_start_ratio + (1.0 - self.warmup_start_ratio) * t
             return [b * factor for b in self.base_lrs]
 
-        # 阶段 2：余弦退火
+        # phase 2: cosine anneal
         if self.total_epochs > w:
             span = max(self.total_epochs - w, 1)
             p = min(max((e - w) / float(span), 0.0), 1.0)

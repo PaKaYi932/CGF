@@ -50,8 +50,8 @@ def generalized_box_iou(boxes1, boxes2):
     """
     # degenerate boxes gives inf / nan results
     # so do an early check
-    # 训练鲁棒性：不再断言（NaN/退化框会崩溃 matcher），而是把框钳制为合法
-    # （NaN→0.5，x2>=x1，y2>=y1），保证 GIoU 始终可算、训练不中断。
+    # clamp instead of asserting: NaN -> 0.5, and x2 >= x1 / y2 >= y1 is forced,
+    # so GIoU stays computable and one bad box cannot break the matcher mid-training
     boxes1 = torch.nan_to_num(boxes1, nan=0.5, posinf=1.0, neginf=0.0)
     boxes2 = torch.nan_to_num(boxes2, nan=0.5, posinf=1.0, neginf=0.0)
     boxes1 = torch.cat([boxes1[..., :2], torch.max(boxes1[..., 2:], boxes1[..., :2])], dim=-1)

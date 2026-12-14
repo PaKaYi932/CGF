@@ -73,14 +73,14 @@ class YAMLConfig(BaseConfig):
     def lr_scheduler(self, ):
         if self._lr_scheduler is None and 'lr_scheduler' in self.yaml_cfg:
             merge_config(self.yaml_cfg)
-            # ★ 多传 total_epochs：CosineAnnealingWarmupLR 用它自动跟随 epoches，
-            #   其它调度器（MultiStepLR 等）的 __init__ 没有这个参数，create() 会过滤掉
+            # pass total_epochs so CosineAnnealingWarmupLR can follow `epoches`;
+            # create() filters it out for schedulers whose __init__ does not take it
             self._lr_scheduler = create('lr_scheduler', optimizer=self.optimizer,
                                         total_epochs=self.epoches)
             _last = self._lr_scheduler.get_last_lr()
             print('Initial lr: ', _last)
-            # ★ 带 warmup 的调度器在构造时就把 lr 压到了起点（基准的百分之几），
-            #   这里额外打印基准值，免得误以为配置没生效
+            # a warmup scheduler already drops the lr to its start value on construction,
+            # so also print the base lr to avoid the impression that the config was ignored
             _base = getattr(self._lr_scheduler, 'base_lrs', None)
             if _base is not None and any(abs(a - b) > 1e-12 for a, b in zip(_last, _base)):
                 print('Base  lr: ', _base, '(warmup 结束时达到该值)')

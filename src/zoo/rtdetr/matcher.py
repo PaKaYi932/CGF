@@ -102,8 +102,8 @@ class HungarianMatcher(nn.Module):
         # Final cost matrix
         C = self.cost_bbox * cost_bbox + self.cost_class * cost_class + self.cost_giou * cost_giou
         C = C.view(bs, num_queries, -1).cpu()
-        # 训练鲁棒性：NaN/inf 置为极大成本（该配对永不入选），避免
-        # scipy linear_sum_assignment 因无效数值崩溃。
+        # map NaN/inf to a huge cost so the pair is never chosen, which keeps
+        # scipy linear_sum_assignment from failing on invalid values
         C = torch.nan_to_num(C, nan=1e6, posinf=1e6, neginf=1e6)
 
         sizes = [len(v["boxes"]) for v in targets]

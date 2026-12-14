@@ -28,14 +28,10 @@ from .det_engine import (train_one_epoch, evaluate, train_one_epoch_X, evaluateX
 class DetSolver(BaseSolver):
 
     def _maybe_save_best(self, epoch, test_stats):
-        """AP 刷新时把当前权重覆盖写到 output_dir/best.pth。
+        """overwrite output_dir/best.pth whenever AP improves (rank0 only, weights only).
 
-        只存权重（不存 optimizer / lr_scheduler），单文件覆盖 ⇒ 磁盘占用恒定。
-        存的是【评估用的那份】权重：有 EMA 就用 EMA，否则用 de_parallel(model)。
-        同时写入 'model' 与 'ema' 两个键（内容相同、共享存储，文件不翻倍），
-        这样 `--test-only -r best.pth` 也能正确复现（eval 走 ema.module）。
-        各 rank 的 test_stats 在评测里已 all_gather，best 判定一致；
-        落盘由 dist.save_on_master 限制在 rank0。
+        saves the copy used for evaluation -- EMA when enabled, else de_parallel(model) --
+        under both 'model' and 'ema' keys so `--test-only -r best.pth` reproduces directly.
         """
         if not self.output_dir:
             return
@@ -58,7 +54,7 @@ class DetSolver(BaseSolver):
             'note': 'best-AP weights only (EMA if use_ema); no optimizer/lr_scheduler',
         }
         if self.ema is not None:
-            state['ema'] = self.ema.state_dict()   # 与 model 共享存储
+            state['ema'] = self.ema.state_dict()   # shares storage with 'model'
         path = self.output_dir / 'best.pth'
         dist.save_on_master(state, path)
         print('  \u2605 [best] AP=%.4f @epoch %d  \u2192 %s' % (ap, epoch, path))
@@ -165,17 +161,19 @@ class DetSolver(BaseSolver):
         best_stat = {'epoch': -1, }
 
         start_time = time.time()
-        # ★ 对齐"接入"时机（ctm_pretrain_epochs = 15）：
-        #   前 _pre 轮：对齐模块【只观测不介入】—— 所有参数照常训练（检测损失+对齐损失），
-        #              但融合前对齐关闭 ⇒ CTM 的裁剪不影响检测路径，互不干扰；
-        #   第 _pre 轮起：打开融合前对齐 ⇒ 对齐结果作用到 ctm_level 层（V-A 下 = C3）再送融合。
-        # ★ 必须从 yaml_cfg 取：YAMLConfig 只把固定几个键挂成属性，自定义顶层键不在其中。
+        # alignment hand-over schedule (ctm_pretrain_epochs = 15): for the first _pre
+        # epochs the aligner only observes -- every parameter still trains on detection
+        # plus displacement loss, but pre-fusion alignment stays off, so the alignment
+        # cannot disturb the detection path; from epoch _pre on the estimate is applied
+        # to the ctm_level features before fusion.
+        # read it from yaml_cfg: YAMLConfig only exposes a fixed set of keys as attributes
         _raw_cfg = getattr(args, 'yaml_cfg', None) or {}
         _pre = int(getattr(args, 'ctm_pretrain_epochs', None)
                    or _raw_cfg.get('ctm_pretrain_epochs', 0) or 0)
         _enc0 = getattr(dist.de_parallel(self.model), 'encoder', None)
         _ctm0 = getattr(_enc0, 'ctm_aligner', None)
-        # ★ 合成错位幅度线性衰减：[起始格, 结束格, 起始轮, 结束轮]
+        # synthetic misalignment magnitude decays linearly:
+        # [start cells, end cells, start epoch, end epoch]
         _enc_cfg = _raw_cfg.get('EfficientFusionEncoder', {}) or {}
         _sched = getattr(args, 'ctm_shift_sched', None) or _enc_cfg.get('ctm_shift_sched')
         if _sched is not None:
@@ -250,9 +248,9 @@ class DetSolver(BaseSolver):
         else:
             print('  ★ 对齐接入计划：use_ctm=False ⇒ 全程不对齐、不调制、也不合成错位')
 
-        # ---- ★ 自描述：把【本轮生效的配置 + 种子】存档，并让每行日志都带上识别字段 ----
-        #   背景：checkpoint 里只存 model/optimizer/ema/date/last_epoch，没有配置；
-        #   配置一旦被改动，就再也查不出"某次最好结果到底用的哪套"。
+        # record the effective config and seed, and tag every log line with them:
+        # checkpoints only hold model/optimizer/ema/date/last_epoch, so once a config
+        # changes there is no way to tell which recipe produced a given best result
         _seed_v = os.environ.get('GM_SEED', _raw_cfg.get('seed', None))
         _cfg_path = os.environ.get('GM_CONFIG', '')
         print('  ★ 本轮标识：seed=%s  config=%s' % (_seed_v, os.path.basename(_cfg_path) or '(未知)'))
@@ -306,7 +304,8 @@ class DetSolver(BaseSolver):
             if dist.is_dist_available_and_initialized():
                 self.train_dataloader.sampler.set_epoch(epoch)
 
-            # ★ 位移损失总权重 / 到点停止（下发到 encoder，engine 直接乘）
+            # total displacement-loss weight and its stop epoch, pushed to the encoder
+            # so the engine can multiply by it directly
             if _enc0 is not None and _use_ctm:
                 _deff = 0.0 if (_disp_stop >= 0 and epoch >= _disp_stop) else _disp_w0
                 if _disp_cur is None or abs(_deff - _disp_cur) > 1e-9:
@@ -319,7 +318,7 @@ class DetSolver(BaseSolver):
                           % (epoch, _deff,
                              '（已停止，仅记录）' if _deff == 0 else ''))
 
-            # ★ 错位幅度线性衰减（只影响训练时的合成增强）
+            # linear decay of the synthetic misalignment magnitude (training augmentation only)
             if _sched is not None and _use_ctm and _enc0 is not None:
                 _a, _b, _e0, _e1 = _sched
                 _t = (0.0 if _e1 <= _e0
@@ -340,9 +339,9 @@ class DetSolver(BaseSolver):
                           '（合成 %s）'
                           % (epoch, _new[0], _new[1], 'ON' if _on else 'OFF'))
 
-            # ★ 对齐接入开关（model 与 ema.module 必须同步，否则训练/评估状态不一致）
+            # alignment hand-over switch; model and ema.module must agree or train and eval disagree
             if _pre < 0:
-                _fuse_on = None          # <0 = 不接管，保留 yml 的值
+                _fuse_on = None          # <0 means 'do not take over', keep the yml value
             else:
                 _fuse_on = epoch >= _pre
             if _use_ctm and _fuse_on is not None and _fuse_on != _cur_fuse:

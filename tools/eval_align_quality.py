@@ -1,16 +1,16 @@
 # -*- coding: utf-8 -*-
-"""查看【训练模型的对齐效果】+ 定位"实际实现的边值"为何严重偏离"给的边值"。
+"""inspect the alignment quality of a trained model, and why the implemented boundary values
+drift so far from the ones the model asks for.
 
-对齐效果 = 取窗后还剩多少错位：
-    mis(q) = [ Δ(oi + q·Li/S) − (oi−or) − q·((dR实现)−(dL实现))/S ] · S/Li
-其中 dL/dR 用【算子实际实现的边值】= oi−or / oi+Li−or−Lr，不是模型给的原始值。
+alignment quality is the misalignment left after windowing:
+    mis(q) = [ d(oi + q*Li/S) - (oi - or) - q*((dR impl) - (dL impl))/S ] * S/Li
+with dL and dR the boundary values the operator actually implements, oi - or and
+oi + Li - or - Lr, not the raw values the model produced.
 
-算子可行域（`_align_windows_edges`）：
-    oi ≥ max(0,dL)、oi+Li ≤ S ⟹ oi ≤ S−Li、or+Lr ≤ S ⟹ oi ≤ S−Li+dR
-    ⇒ **Li ≤ S + min(0,dR) − max(0,dL)**    ← 现算子是 min(S, S+dR−dL)，比它大
-本工具同时给出"现算子"与"修正 Li"两列，用于判断偏差是不是这里来的。
+the feasible region of _align_windows_edges gives Li <= S + min(0, dR) - max(0, dL), smaller than
+the current min(S, S + dR - dL); both columns are printed so the drift source is visible.
 
-用法：python tools/eval_align_quality.py [ckpt.pth] [--img]
+usage: python tools/eval_align_quality.py [ckpt.pth] [--img]
 """
 import glob
 import re
@@ -35,9 +35,9 @@ WANT_IMG = '--img' in sys.argv
 NAMES = ['左 x', '上 y', '右 x', '下 y']
 
 # ═══════════════════════════════════════════════════════════════════════
-# ★ 权重配置：只认下面这一行（无命令行参数、无环境变量、不做"自动取最新"）
+# weights are configured here only: no CLI flag, no env var, no automatic newest pick
 # ═══════════════════════════════════════════════════════════════════════
-CKPT = 'checkpoint0065.pth'          # 'checkpoint0065.pth' / '0065' / 绝对路径
+CKPT = 'checkpoint0065.pth'          # a bare name resolves inside the output dir
 _ign = [a for a in sys.argv[1:] if not a.startswith('--')]
 if _ign:
     print('!! 已忽略命令行参数 %s —— 权重只能由文件顶部的 CKPT 配置' % _ign)
@@ -87,7 +87,7 @@ print('  epoch=%s  载入 %d/%d 键' % (_ep, len(_keep), len(_cur)))
 
 
 def geo_int(S, dL, dR, fixed):
-    """镜像 _align_windows_edges 的逐轴取整；fixed=True 用【可行域上限】的 Li"""
+    """mirror the per-axis rounding of _align_windows_edges; fixed=True uses the upper Li bound."""
     S = float(S)
     if fixed:
         Li = max(2.0, min(S, S + min(0.0, dR) - max(0.0, dL)))
@@ -257,7 +257,7 @@ if WANT_IMG and FIRST:
             return (x - x.min()) / (x.max() - x.min() + 1e-6)
 
         def _gm(x):
-            """梯度幅值（跨模态只能比结构，不能比强度）"""
+            """gradient magnitude: across modalities only structure is comparable"""
             g = x[0].mean(0, keepdim=True)
             gx = torch.zeros_like(g); gy = torch.zeros_like(g)
             gx[..., :, 1:-1] = (g[..., :, 2:] - g[..., :, :-2]) * 0.5
@@ -271,7 +271,7 @@ if WANT_IMG and FIRST:
 
         def _ov(wi_, wr_):
             z0 = torch.zeros_like(_gm(wi_))
-            return torch.cat([_gm(wi_), _gm(wr_), z0], 0)     # R=IR, G=RGB ⇒ 错位显成红绿分叉
+            return torch.cat([_gm(wi_), _gm(wr_), z0], 0)     # R = IR, G = RGB, so misalignment shows up as split red and green
 
         g2 = torch.stack([_ov(wi_z, wr_z), _ov(wi_i, wr_i), _ov(wi_p, wr_p)], 0).float()
         o2 = os.path.join(O, 'align_overlay.png')

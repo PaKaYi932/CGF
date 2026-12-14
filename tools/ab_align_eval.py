@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""决定性实验：eval 时那条裁剪到底是帮忙还是帮倒忙？
+"""the decisive experiment: does the crop at eval time help or hurt?
 
-训练时错位是【合成的】（25~40 px，且 scale 分量永远开着）；
-val 时是真实配对（几乎没错位）。所以要看：
-  ① readout 在真实配对上的平均 |Δ| 是多少 px（若远大于 0 ⇒ 有系统偏差）
-  ② 把预测的裁剪【真施加】上去，跨模态结构相关性（梯度 NCC）是升还是降
-     —— 用与 vis_align_demo 同一套口径（共同有效区、分位数归一化）
-若 ② 降 ⇒ eval 时裁剪有害，直接解释"对齐模块越训越好、检测越训越差"。
+at training time the misalignment is synthetic, 25 to 40 px with the scale component always on,
+while validation pairs are real and almost aligned. two things need checking: the mean |delta|
+of the readout on real pairs in px, where far above 0 means a systematic bias; and whether
+applying the predicted crop raises or lowers cross-modal structural correlation (gradient NCC),
+using the protocol of vis_align_demo, i.e. common valid region and quantile normalisation. if the
+second drops, the crop hurts, explaining why alignment improves while detection degrades.
 """
 import os
 import sys
@@ -26,7 +26,7 @@ from src.core import YAMLConfig                                    # noqa: E402
 CFG = 'configs/gmdetr/gmdetr_r50vd_6x_align_flir_X_train3.yml'
 O = 'output/gmdetr_r50vd_6x_align_flir_X_train3'
 N = int(os.environ.get('AB_N', '24'))
-CKPT = os.environ.get('AB_CKPT', 'checkpoint0038.pth')      # 默认取 mAP 最高的那轮
+CKPT = os.environ.get('AB_CKPT', 'checkpoint0038.pth')      # by default the epoch with the best mAP
 if not os.path.isabs(CKPT):
     CKPT = os.path.join(O, CKPT)
 print('ckpt = %s' % os.path.basename(CKPT))
@@ -62,8 +62,8 @@ def ncc(a, b, m):
 
 
 model.eval()
-# ★ 必须是 True：_ctm_edge_bnd（施加实际用的四条边值）只在施加分支里赋值；
-#   而 backbone 的 pre-hook 抓的是【骨干输入】= 未裁剪的原始配对，所以拿到的仍是 raw。
+# it has to be True: _ctm_edge_bnd, the four boundary values actually applied, is only set on
+# the apply branch, while the backbone pre-hook sees its input, still the raw values
 enc.ctm_align_before_fuse = True
 CAP = {}
 model.backbone.register_forward_pre_hook(
@@ -88,13 +88,13 @@ for _i, item in enumerate(loader):
     s_ir, s_rgb = CAP['p']
     Wi = int(s_ir.shape[-1])
     ir = s_ir.float(); rgb = s_rgb.float()
-    e = b4[0].detach().cpu().numpy().astype(np.float64)          # [左x,上y,右x,下y] 格
+    e = b4[0].detach().cpu().numpy().astype(np.float64)          # [left x, top y, right x, bottom y] in cells
     mag = float(np.abs(e).mean()) * st
     mags.append(mag)
-    pa = np.array([e[0], e[2], e[1], e[3]]) * st                  # 像素
+    pa = np.array([e[0], e[2], e[1], e[3]]) * st                  # in pixels
     wr, wi, geo = type(ctm)._align_windows_irfix(
         rgb, ir, *[torch.tensor([v], dtype=torch.float32) for v in pa], Wi)
-    # 共同有效区：两档都有效 + 去掉边界
+    # common valid region: valid in both variants, with the border removed
     ox = float(geo['or'][0][0]); ex = ox + float(geo['Lr'][0][0])
     oy = float(geo['or'][0][1]); ey = oy + float(geo['Lr'][0][1])
     m = torch.ones(Wi, Wi, dtype=torch.bool)

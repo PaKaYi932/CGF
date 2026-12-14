@@ -34,10 +34,10 @@ def init_distributed():
         # RANK = int(os.getenv('RANK', -1))
         # WORLD_SIZE = int(os.getenv('WORLD_SIZE', 1))
         
-        # ★ 顺序很重要：必须先绑卡，再建进程组并显式告知 device_id，最后才同步。
-        #   否则 barrier 会在默认的 cuda:0 上建 NCCL 通信子（8 个 rank 全挤在 GPU0），
-        #   torch 2.7 会刷 "using GPU X as device ... currently unknown" 警告，
-        #   且一旦 rank→GPU 映射猜错就会 hang。
+        # order matters: bind the device, then create the process group with an explicit
+        # device_id, and only then call barrier -- otherwise NCCL builds its communicator
+        # on the default cuda:0 and every rank piles onto GPU0, which also hangs outright
+        # if the rank -> GPU mapping is guessed wrong
         local_rank = int(os.environ.get('LOCAL_RANK',
                                         os.environ.get('RANK', 0)))
         device = torch.device(f'cuda:{local_rank}')
@@ -45,7 +45,7 @@ def init_distributed():
 
         try:
             tdist.init_process_group(init_method='env://', device_id=device)
-        except TypeError:          # torch < 2.6 不支持 device_id
+        except TypeError:          # torch < 2.6 has no device_id
             tdist.init_process_group(init_method='env://')
         tdist.barrier()
 
@@ -89,7 +89,7 @@ def get_rank():
     return tdist.get_rank()
 
 def get_local_rank():
-    '''本进程在本机上的卡序号（多机时必须用它，而不是全局 rank）'''
+    '''per-machine device index; multi-node runs need this, not the global rank'''
     if not is_dist_available_and_initialized():
         return 0
     return int(os.environ.get('LOCAL_RANK', tdist.get_rank()))

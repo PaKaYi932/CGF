@@ -71,31 +71,31 @@ class MultiScheduler:
         self.step_count = 0
 
         # Locate the CTM param group: the one whose lr == ctm_group_lr
-        # ★ CTM 已不再单独分组时，这里会找不到 —— 那就【退化成纯全局调度器】。
-        #   （绝不能因为"其余参数组的 lr 恰好也等于 ctm_group_lr"就把那一组当成 CTM 组，
-        #     否则 warmup+cosine 会被施加到整个模型上。）
+        # when CTM is no longer its own group this lookup fails, so fall back to a pure
+        # global scheduler; never treat another group as the CTM group just because its lr
+        # happens to equal ctm_group_lr, or warmup+cosine would hit the whole model
         self.ctm_group_idx = None
         for i, pg in enumerate(optimizer.param_groups):
             if pg.get('_ctm_group', False):
                 self.ctm_group_idx = i
                 break
         if self.ctm_group_idx is None:
-            # 兼容旧配置：按 lr 匹配，但仅当该组【只含 CTM 参数】时才认（保守起见直接跳过）
+            # legacy configs matched by lr; only trust that if the group holds CTM params
             print('[MultiScheduler] 未找到独立 CTM 参数组 ⇒ 退化为全局调度器（CTM 与其它模块同 lr）')
 
         if self.ctm_group_idx is not None:
-            # epoch 0 从 warmup 起点起步（调度器是在每个 epoch 结束时才 step 的，
-            # 若不在这里压低，epoch 0 会用满速 lr，warmup 就变成"先满速再回落"）
+            # start epoch 0 at the warmup lr: the scheduler only steps at the end of an
+            # epoch, so epoch 0 would otherwise run at full lr and warmup would begin by dropping
             self._set_ctm_lr(self._warmup_lr(0))
 
     def _warmup_lr(self, s):
-        """线性 warmup 的第 s 个 epoch 的 lr：s=0 → base/(w+1)，s=w → base。"""
+        """lr for the s-th warmup epoch: s=0 -> base/(w+1), s=w -> base."""
         if self.warmup_steps <= 0:
             return self.ctm_group_lr
         return self.ctm_group_lr * float(s + 1) / float(self.warmup_steps + 1)
 
     def _set_ctm_lr(self, lr):
-        if self.ctm_group_idx is None:          # 没有独立 CTM 组 ⇒ 不干预任何 lr
+        if self.ctm_group_idx is None:          # no separate CTM group, leave every lr alone
             return
         self.optimizer.param_groups[self.ctm_group_idx]['lr'] = lr
 
@@ -104,12 +104,12 @@ class MultiScheduler:
         self.global_scheduler.step()
 
         # CTM schedule: linear warmup then cosine anneal to eta_min
-        if self.ctm_group_idx is None:          # 退化模式：只走全局调度器
+        if self.ctm_group_idx is None:          # fallback mode: global scheduler only
             return
         self.step_count += 1
         s = self.step_count
         if s <= self.warmup_steps:
-            lr = self._warmup_lr(s)                       # s=1..w：继续线性升到 base
+            lr = self._warmup_lr(s)                       # s=1..w: keep ramping to base
         else:
             t = (s - self.warmup_steps) / self.total_steps
             t = min(t, 1.0)
@@ -118,7 +118,7 @@ class MultiScheduler:
         self._set_ctm_lr(lr)
 
     def get_last_lr(self):
-        # 返回优化器各组的当前 lr（含 CTM 组的 warmup 起点），便于启动时打印核对
+        # current lr of every optimizer group (including the CTM warmup start), for startup logging
         return [pg['lr'] for pg in self.optimizer.param_groups]
 
     def state_dict(self):
@@ -131,6 +131,7 @@ class MultiScheduler:
     def load_state_dict(self, state):
         self.global_scheduler.load_state_dict(state['global'])
         self.step_count = state.get('step_count', 0)
-        # ★ 不恢复 ctm_group_idx：旧 ckpt 里存的是旧分组下的下标，新配置下可能指向
-        #   完全不同的参数组（例如 backbone），恢复会把 warmup+cosine 误施加到那一组。
-        #   分组情况一律由当前 optimizer 决定。
+        # ctm_group_idx is deliberately not restored: it indexes the param groups of the
+        # run that wrote the checkpoint and may now point at a completely different group
+        # (backbone, say), which would pull warmup+cosine onto it. grouping always follows
+        # the live optimizer

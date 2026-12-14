@@ -1,26 +1,20 @@
 # -*- coding: utf-8 -*-
-"""CTM 位移估计诊断工具（对应当前流程：CrossModalGeomAttn + 纯几何读数）
+"""CTM displacement diagnostics for the current pipeline (CrossModalGeomAttn).
 
-输出五类信息：
+reports five groups:
+  a) displacement: ground truth (--shift converted to cells) against the predicted total shift,
+     the error in cells and pixels, how the total evolves over the rounds, the 5x5 per-region
+     shift field with confidences and filtered regions, and a recomputation of the unweighted
+     median / MAD aggregation the module uses internally
+  b) response maps per round for both directions, with per-region statistics
+  c) thinking steps: total shift, region spread, keep ratio and the direction head per round
+  d) per-token correspondence maps (ctm._attn_map_ir / _attn_map_rgb) beside the inputs, with
+     max, entropy and peak position
+  e) mechanism check --scan, which rolls the RGB C3 features by k cells in both directions so
+     that roll(+k) means a true shift of -k; a correct readout gives slope about +1 and
+     correlation about +1 (pass when |slope - 1| <= 0.3 and corr >= 0.9), per axis
 
-A) 位移预测（核心）
-   · 真值（--shift 换算成"格"）vs 预测的【总位移】，误差（格 / 像素）
-   · 逐轮收敛：4 轮里总位移怎么走
-   · 【5x5 逐区域位移场】：每个区域各自预测了多少、置信度多少、哪些被过滤丢掉
-   · 过滤汇总过程：**无权重** median / MAD（与模块内部一致）/ 保留比例 / 加权平均复算校验
-B) 响应图
-   · 每轮的完整互匹配响应图（IR / RGB 两侧），分区统计（每块独立 softmax ⇒ 各自有峰）
-C) 思考步骤
-   · 逐轮的：总位移、区域离散度、保留比例、方向头判定
-D) 逐 token 对应置信度图
-   · ctm._attn_map_ir / _attn_map_rgb（[B,1,Hc,Wc] 列质量图）与输入对并排
-   · 数值摘要：max / 熵 / 峰值位置（格）
-E) "机制判据" --scan（最重要）
-   · 把 RGB 的 C3 特征整体 roll k 格（两个方向网格都 roll k）；roll(+k) ⇔ 真值 d = −k 格
-   · 理想：预测 vs −k 的斜率 ≈ +1、相关 ≈ +1（阈值 |slope−1|<=0.3 且 corr>=0.9）
-   · 逐轴 PASS / FAIL
-
-用法（-c/-r 与仓库其它入口一致）:
+usage, matching the other entry points:
   python tools/test.py -c <cfg> -r <ckpt> [--ir .. --rgb ..] [--shift 8,-16]
   python tools/test.py -c <cfg> -r <ckpt> --scan 0,2,-2,5,-5
 """
@@ -48,8 +42,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.core import YAMLConfig
 
 CLASSES = {}
-X_NAME = {0: '0', 1: 'L', 2: 'R'}          # dx 轴：0=无 1=负(左) 2=正(右)
-Y_NAME = {0: '0', 1: 'U', 2: 'D'}          # dy 轴：0=无 1=负(上) 2=正(下)
+X_NAME = {0: '0', 1: 'L', 2: 'R'}          # dx axis: 0 = none, 1 = negative (left), 2 = positive (right)
+Y_NAME = {0: '0', 1: 'U', 2: 'D'}          # dy axis: 0 = none, 1 = negative (up), 2 = positive (down)
 
 
 def class_names(cfg):
@@ -65,21 +59,21 @@ def build(cfg_path, ckpt, device='cuda'):
     cfg = YAMLConfig(cfg_path)
     model = cfg.model.to(device).eval()
     enc = model.encoder
-    with torch.no_grad():                                   # 预热 lazy 参数
+    with torch.no_grad():                                   # warm up the lazy parameters
         pyr = [torch.randn(1, c, s, s, device=device) for c, s in ((512, 80), (1024, 40), (2048, 20))]
         enc(pyr, [t.clone() for t in pyr])
     if ckpt and os.path.exists(ckpt):
         sd = torch.load(ckpt, map_location=device, weights_only=False)
         sd = sd.get('model', sd)
         cur = model.state_dict()
-        keep, bad = {}, []                                  # bad: 名字在 ckpt 里但形状/键不匹配
+        keep, bad = {}, []                                  # bad: keys present in the ckpt but with a mismatched shape or name
         for k, v in sd.items():
             if k in cur and cur[k].shape == v.shape:
                 keep[k] = v
             else:
                 bad.append(k)
         missing, unexpected = model.load_state_dict(keep, strict=False)
-        # 容错报告：CTM 分支被重写过 ⇒ 缺键/多键是预期内的，不许中断
+        # tolerate mismatches: the CTM branch was rewritten, so missing or extra keys are expected
         print('ckpt %s：%d/%d 张量形状匹配（CTM %d 个）'
               % (os.path.basename(ckpt), len(keep), len(sd),
                  len([k for k in keep if 'ctm_aligner' in k])))
@@ -102,7 +96,7 @@ def load_img(path, size):
 
 
 def synth(x_ir, x_rgb, dpx, dpy, M):
-    """训练同款合成：IR 基准窗口 + RGB 偏移窗口，一起 resize 回原尺寸。"""
+    """the synthesis used in training: IR reference window plus RGB offset window, resized back."""
     H, W = x_ir.shape[2], x_ir.shape[3]
     Hc, Wc = H - 2 * M, W - 2 * M
     ir = x_ir[..., M:M + Hc, M:M + Wc]
@@ -135,7 +129,7 @@ def conc_of(v):
 
 
 def map_stats(m, name):
-    """[H,W] 列质量图 → dict（max / 归一化熵 / 峰值位置，单位=格）。"""
+    """[H,W] column-mass map -> dict of max, normalised entropy and peak position in cells."""
     m = m.float()
     tot = float(m.sum()) + 1e-12
     p = (m / tot).reshape(-1)
@@ -195,7 +189,7 @@ def main():
     _, x_rgb = load_img(args.rgb, S)
     ir, rgb = synth(x_ir.to(dev), x_rgb.to(dev), dpx, dpy, M)
 
-    # ---------------- 0) 配置 ----------------
+    # ---------------- 0) config ----------------
     print('\n=== 0) 模型配置 ===')
     print('  模块类型 = %s' % type(ctm).__name__)
     print('  ctm_level=%d (stride %d)  输入特征 %d 通道' % (enc.ctm_level, stride, ctm.in_channels))
@@ -211,7 +205,7 @@ def main():
         print('  n_blocks=%d  points_per_block=%d  n_points=%d' %
               (ctm.n_blocks, ctm.points_per_block, ctm.n_points))
         print('  PE=%s  pe_scale=%.4f' % (ctm.positional_embedding_type, float(ctm.pe_scale)))
-    # 新模块（CrossModalGeomAttn）专属超参
+    # hyper-parameters specific to CrossModalGeomAttn
     if hasattr(ctm, 'd_k'):
         _extra = []
         for _k, _f in (('shift_dmax', '%.2f'), ('soft_max', '%.2f'), ('lam_floor', '%.2f'),
@@ -223,19 +217,19 @@ def main():
     else:
         print('  （该模块无 d_k / q_stride / max_step / lam_floor / cls_thr 字段）')
 
-    # ---------------- 1) 检测 ----------------
+    # ---------------- 1) detection ----------------
     ctm.keep_attn_maps = True
     with torch.no_grad():
         outs = model(ir, rgb)
         res = cfg.postprocessor(outs, torch.tensor([[S, S]], device=dev))[0]
-        # ★ cropwin：预测框在【对齐后帧】，反变换回原帧再画/再评
+        # cropwin: the boxes live in the aligned frame, so map them back before drawing or scoring
         enc0 = getattr(getattr(model, 'module', model), 'encoder', None)
         if enc0 is not None and getattr(enc0, '_ctm_crop_win', None) is not None:
             res['boxes'] = enc0.cropwin_inverse_boxes(res['boxes'], 0, float(S), float(S))
     ctm.keep_attn_maps = False
 
-    # ★ 快照：必须在 --scan 之前。--scan 会重跑 enc(...)，把所有 _shift_*/_attn_* 缓冲
-    #   覆盖成 roll 的那一趟；不在这里 clone，下面的控制台和所有图都会变成 scan 的最后一趟。
+    # snapshot here, before --scan: the scan reruns enc(...) and overwrites every _shift_* and
+    # _attn_* buffer, so without cloning the console and all figures would show the scan pass
     snap = {}
     if is_shiftnet:
         R_all = ctm._shift_regions.clone()                       # v1: [B,R,T,2] / cropalign: [B,R,2]
@@ -264,7 +258,7 @@ def main():
     _maps_ir_s = getattr(ctm, '_attn_maps_ir_all', [])
     _maps_rgb_s = getattr(ctm, '_attn_maps_rgb_all', [])
     snap['amap_ir'] = None if getattr(ctm, '_attn_map_ir', None) is None \
-        else ctm._attn_map_ir.detach().clone()          # 末轮 [B,1,Hc,Wc]
+        else ctm._attn_map_ir.detach().clone()          # last round, [B,1,Hc,Wc]
     snap['amap_rgb'] = None if getattr(ctm, '_attn_map_rgb', None) is None \
         else ctm._attn_map_rgb.detach().clone()
     snap['map_ir_last'] = None if not _maps_ir_s else _maps_ir_s[-1].detach().clone()
@@ -279,7 +273,7 @@ def main():
     print('  框数 %d；按类：%s' % (len(boxes),
           {CLASSES.get(int(k), str(int(k))): int((labels == k).sum()) for k in np.unique(labels)} or '无'))
 
-    # ---------------- 2) 位移预测 ----------------
+    # ---------------- 2) displacement ----------------
     print('\n=== 2) 位移预测（核心；以下全部读【主前向 --shift 那一趟】的快照）===')
     print('  合成错位 dx=%d dy=%d px  →  真值 = (%+.2f, %+.2f) 格' % (dpx, dpy, gt_cells[0], gt_cells[1]))
     g = ctm.G if is_shiftnet else 1
@@ -309,7 +303,7 @@ def main():
         print('  逐轮总位移（格）：' + '  '.join(
             '(%+.2f,%+.2f)' % (a, b) for a, b in snap['disp_all'][0].t().tolist()))
 
-    # ------------- 2b) 汇总统计复算（无权重 median / MAD，与模块一致）-------------
+    # 2b) recompute the aggregation (unweighted median / MAD, as in the module)
     if is_shiftnet:
         _v = snap['regions_last'].to(torch.float32)                          # [R,2]
         _med = _v.median(dim=0).values                                       # [R,2]→[2]
@@ -334,7 +328,7 @@ def main():
         if getattr(ctm, 'lam_floor', None) is not None:
             print('  兜底分支（保留数=0 时用中位数）本次%s触发' % ('【会】' if _sw <= 1e-6 else '不会'))
 
-    # ---------------- 3) 响应图 ----------------
+    # ---------------- 3) response maps ----------------
     print('\n=== 3) 响应图（读主前向 --shift 那一趟）===')
     ni = int(snap['n_rounds'])
     A_ir, A_rgb = ctm._attn_rgb_all[0], ctm._attn_ir_all[0]      # [L, T]
@@ -346,7 +340,7 @@ def main():
     maps_ir = [m[0, 0] for m in ctm._attn_maps_ir_all] if ctm._attn_maps_ir_all else []
     maps_rgb = [m[0, 0] for m in ctm._attn_maps_rgb_all] if ctm._attn_maps_rgb_all else []
 
-    # ---------------- 4) 逐 token 对应置信度图 ----------------
+    # ---------------- 4) per-token correspondence maps ----------------
     print('\n=== 4) 逐 token 对应置信度图（ctm._attn_map_ir / _attn_map_rgb）===')
     print('  每张图 = 注意力【列质量】：该模态每个 token 被对方模态（按 query 可信度加权）读到的概率质量')
     map_stats_ir = map_stats_rgb = None
@@ -364,7 +358,7 @@ def main():
         print('  峰位单位=格（该层 %dx%d 特征图，stride %d）' % (map_stats_ir['shape'][0],
               map_stats_ir['shape'][1], stride))
 
-    # ---------------- 5) 机制判据：--scan ----------------
+    # ---------------- 5) mechanism check: --scan ----------------
     scan = None
     if args.scan:
         ks = [int(v) for v in args.scan.split(',')]
@@ -392,7 +386,7 @@ def main():
                 else:
                     preds.append([float('nan'), float('nan')])
         p = np.array(preds)                                     # [K,2]
-        exp = np.array([-float(k) for k in ks])                 # 真值（格）
+        exp = np.array([-float(k) for k in ks])                 # ground truth in cells
         print('  %-12s %s' % ('roll k', ' '.join('%+8d' % k for k in ks)))
         print('  %-12s %s' % ('真值 −k', ' '.join('%+8.2f' % v for v in exp)))
         print('  %-12s %s' % ('预测 dx', ' '.join('%+8.3f' % v for v in p[:, 0].tolist())))
@@ -416,7 +410,7 @@ def main():
               % (args.slope_tol, args.corr_min))
         print('  注：回归量用真值 −k（横轴=真值、纵轴=预测；斜率为负才说明符号接反）')
 
-    # ---------------- 6) 结论 ----------------
+    # ---------------- 6) conclusion ----------------
     print('\n=== 6) 结论 ===')
     if is_shiftnet:
         d = snap['disp_cells'][0]
@@ -446,9 +440,9 @@ def main():
             print('  读数对平移的响应 %s：斜率 %+.4f（理想 +1.0，vs 真值 −k）相关 %+.4f → %s'
                   % (nm, sl, co, 'PASS' if ok else 'FAIL'))
 
-    # ---- 出图前重跑一次主前向（--shift 那一趟，不 roll）：_attn_maps_*_all 只在
-    #      keep_attn_maps=True 时累积，且会被 --scan 覆盖；这里重新取回主前向的响应图，
-    #      保证图里的响应图/置信度图与第 2 节的位移快照来自同一趟前向。----
+    # ---- rerun the main forward (the --shift pass, no roll) before plotting: _attn_maps_*_all
+    #      only accumulates with keep_attn_maps=True and --scan overwrites it, so this brings back
+    #      the response and correspondence maps of the pass the section 2 snapshot came from ----
     if is_shiftnet:
         ctm.keep_attn_maps = True
         with torch.no_grad():
@@ -462,8 +456,8 @@ def main():
             else ctm._attn_map_rgb.detach().clone()
         snap['map_ir_last'] = None if not _maps_ir_s else _maps_ir_s[-1].detach().clone()
         snap['map_rgb_last'] = None if not _maps_rgb_s else _maps_rgb_s[-1].detach().clone()
-        # ★ 长度必须与 ni 一致：re-run 之后 _maps_*_s 是【全部轮】，直接全取；
-        #   拿不到就退化成最后一张，并把 ni 跟着改小，否则图2 会 mp[t] 越界。
+        # the length must match ni: after the rerun _maps_*_s holds every round, so take them all;
+        # when that fails, fall back to the last and shrink ni too, or figure 2 overruns
         _mi = [m[0, 0] for m in _maps_ir_s]
         _mr = [m[0, 0] for m in _maps_rgb_s]
         if not _mi and snap['map_ir_last'] is not None:
@@ -476,7 +470,7 @@ def main():
         if _maps_ir_s:
             print('  （出图前重跑主前向：响应图/置信度图取自 --shift 那一趟，与第 2 节位移快照同源）')
 
-    # ---------------- 7) 出图（全部用第 1 步的快照，与第 2 节控制台同源）----------------
+    # 7) figures, all from the step 1 snapshot, same source as the console
     out = args.out or 'output/align_viz/%s_d%+d_%+d.png' % (
         os.path.splitext(os.path.basename(args.ir))[0], dpx, dpy)
     if os.path.dirname(out):
@@ -485,7 +479,7 @@ def main():
     rgb_np = rgb[0].permute(1, 2, 0).cpu().numpy()
     g = ctm.G if is_shiftnet else 1
 
-    # 图1：检测 + 位移场
+    # figure 1: detection plus the shift field
     fig = plt.figure(figsize=(13, 8.6))
     gs = fig.add_gridspec(2, 4, height_ratios=[1.0, 1.0], hspace=0.22, wspace=0.12)
     boxes_on(fig.add_subplot(gs[0, 0]), ir_np, boxes, labels, scores, 'IR + detections')
@@ -497,7 +491,7 @@ def main():
             ax = fig.add_subplot(gs[0, 2 + c])
             im = ax.imshow(R[:, :, idx], cmap='coolwarm')
             ax.set_title('per-region %s' % nm, fontsize=9)
-            for i in range(g):                                   # 数值直接写进格子 → 与控制台逐格对数
+            for i in range(g):                                   # write the numbers into the cells, so they can be checked against the console
                 for j in range(g):
                     ax.text(j, i, '%+.2f' % R[i, j, idx], ha='center', va='center', fontsize=6)
             plt.colorbar(im, ax=ax, fraction=0.046)
@@ -527,7 +521,7 @@ def main():
     fig.savefig(out1, dpi=110, bbox_inches='tight')
     plt.close(fig)
 
-    # 图2：思考步骤
+    # figure 2: thinking steps
     if maps_ir:
         fig2 = plt.figure(figsize=(1.9 * ni + 2.0, 6.4))
         gs2 = fig2.add_gridspec(3, ni, height_ratios=[1.0, 1.0, 0.9], hspace=0.36, wspace=0.07)
@@ -555,7 +549,7 @@ def main():
     else:
         out2 = out
 
-    # 图3：逐 token 对应置信度图（替换已删除的辅助检测头）
+    # figure 3: per-token correspondence maps, replacing the removed aux detection head
     if map_stats_ir is not None:
         a_ir = snap['amap_ir'][0, 0].float().cpu().numpy()
         a_rgb = snap['amap_rgb'][0, 0].float().cpu().numpy()
@@ -576,7 +570,7 @@ def main():
                              % (nm, st['max'], st['entropy'], st['peak'][0], st['peak'][1]), fontsize=8)
                 ax.axis('off')
                 plt.colorbar(im, ax=ax, fraction=0.046)
-        # 左下：逐 query 位移估计（本模块专属诊断）
+        # bottom left: per-query shift estimates, specific to this module
         axq = fig3.add_subplot(gs3[1, :2])
         if snap.get('flow_d1') is not None:
             f1 = snap['flow_d1'][0]; f2 = snap['flow_d2'][0]         # [R,Q,2]
@@ -600,7 +594,7 @@ def main():
             axq.axis('off')
             axq.text(0.5, 0.5, 'no per-query flow buffers\n(_flow_d1/_flow_d2/_flow_w absent)',
                      ha='center', va='center', fontsize=8)
-        # 右下：逐区域一致性 / λ / 锐度热图
+        # bottom right: per-region agreement, lambda and sharpness heatmaps
         axr = fig3.add_subplot(gs3[1, 2:])
         if snap.get('agree') is not None:
             ag = snap['agree'][0].reshape(g, g).cpu().numpy()

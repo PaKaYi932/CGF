@@ -1,16 +1,16 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""全流程演示（一张图）：训练同款合成 → 模块预测 k → 施加 warp
+"""single-image walk-through: the training synthesis, the predicted shift, then the applied warp.
 
-关键事实（本工具据此设计）：
-  · train 态下模型会先把输入随机放大到 F×F（如 640→672），再在 F 帧上做合成：
-      IR 窗 = 居中 [M, M+A)，RGB 窗 = 起点偏移 (dpx,dpy) 的【同尺寸】窗，两窗各自 resize 回 F×F
-      M = c1·stride + 1 = 25，A = F − 2M，m = F/A
-  · 合成后两窗之间是【纯平移 + 同一放大】⇒ 在【窗】上做相位相关是精确的
-    （在 resize 后的帧上做会不准，因为两帧的视场不同）
-  · enc._ctm_shift 给出本次合成的精确偏移（F 帧像素）；enc._ctm_shift_gt_cells 是训练标签
-用法：
-  python tools/demo_pipeline.py -c <cfg> -r <ckpt> --dpx 16 --dpy -8 --device cpu --out demo_out
+facts this tool is built on: in train mode the model first upscales the input to F x F at random
+(640 -> 672, say) and synthesises on that frame, with the IR window centred at [M, M+A) and the
+RGB window the same size but offset by (dpx, dpy); both are resized back to F x F, with
+M = c1*stride + 1 = 25, A = F - 2M and m = F/A. between the windows the relation is a pure
+translation plus one common upscale, so phase correlation is exact on the windows and inaccurate
+on the resized frames, whose fields of view differ. enc._ctm_shift is this sample's exact offset
+in F-frame pixels, enc._ctm_shift_gt_cells the training label.
+
+usage: python tools/demo_pipeline.py -c <cfg> -r <ckpt> --dpx 16 --dpy -8 --device cpu --out demo_out
 """
 import argparse
 import os
@@ -27,7 +27,7 @@ from matplotlib.patches import Rectangle
 from src.core import YAMLConfig
 
 
-# ----------------------------------------------------------------- RNG 强制
+# ----------------------------------------------------------------- forced RNG
 class ForceShift(object):
     def __init__(self, B, dpx, dpy):
         self.B, self.dpx, self.dpy = B, dpx, dpy
@@ -60,7 +60,7 @@ class ForceShift(object):
 
 
 class RecInterp(object):
-    """记录 4 维 interpolate 的输入/输出 —— 用来拿"模型内部放大后的帧"。"""
+    """record the input and output of 4-D interpolate, to capture the model's internal upscale."""
 
     def __enter__(self):
         self._f = torch.nn.functional.interpolate
@@ -86,7 +86,7 @@ class RecInterp(object):
         return False
 
 
-# ----------------------------------------------------------------- 工具
+# ----------------------------------------------------------------- helpers
 def grey(x):
     g = x.mean(dim=1, keepdim=True)
     return ((g - g.mean()) / (g.std() + 1e-6))[0, 0]
@@ -172,7 +172,7 @@ def main():
         tg = c[args.sample]
         break
     if args.same_modal:
-        rgb0 = ir0.clone()                     # ★ 同一内容，只有合成造成的错位
+        rgb0 = ir0.clone()                     # same content, so the only misalignment comes from the synthesis
         print('[模式] same-modal：IR 与 RGB 使用同一张图，仅由合成造成错位（残差测量精确）')
     tgt = {'boxes': tg['boxes'].clone(), 'labels': tg['labels'].clone()}
 
@@ -196,7 +196,7 @@ def main():
     label = enc._ctm_shift_gt_cells.detach().float().cpu().numpy()[0]
     boxes = tgt['boxes'].detach().cpu().numpy()
 
-    # ---- 找"模型内部放大"那次 resize，拿放大帧 ----
+    # ---- locate the model's internal upscale and keep that frame ----
     in_hw = int(ir0.shape[-1])
     frame_ir = frame_rgb = None
     tgt_hw = tuple(syn_ir.shape[-2:])
@@ -211,7 +211,7 @@ def main():
         frame_ir, frame_rgb = ir0, rgb0
     HF, WF = int(frame_ir.shape[-2]), int(frame_ir.shape[-1])
 
-    # ---- 按 rtdetr.py 公式在该帧上取窗 ----
+    # ---- take windows on that frame with the formula from rtdetr.py ----
     dmax = int(getattr(enc, 'ctm_shift_cells', (1, 3))[1]) * int(stride)
     M = dmax + 1
     A = min(HF - 2 * M, HF - 2 * dmax)

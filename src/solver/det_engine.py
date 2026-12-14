@@ -101,7 +101,7 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
 
 
 def ctm_grad_norm(model):
-    """CTM 分支的梯度范数：用来判断全局 clip_max_norm 是否把这一小段梯度压没了。"""
+    """gradient norm of the CTM branch; shows whether clip_max_norm flattens it."""
     ctm = getattr(getattr(dist.de_parallel(model), 'encoder', None), 'ctm_aligner', None)
     if ctm is None:
         return 0.0
@@ -115,9 +115,9 @@ def ctm_grad_norm(model):
 
 
 def set_ctm_fuse_align(model: torch.nn.Module, on: bool):
-    """运行期开关：融合前是否把 ctm_level 层（=C5）按对齐结果裁窗后写回。
+    """runtime switch: apply the alignment result to the ctm_level features before fusion.
 
-    返回实际被设置的对象数（用于确认 model 与 ema.module 两边都同步了）。
+    returns how many objects were updated, which confirms model and ema.module stay in sync.
     """
     enc = getattr(dist.de_parallel(model), 'encoder', None)
     if enc is not None and hasattr(enc, 'ctm_align_before_fuse'):
@@ -145,55 +145,38 @@ def train_one_epoch_X(model: torch.nn.Module, criterion: torch.nn.Module,
     for samples, samples1, targets in metric_logger.log_every(data_loader, print_freq, header):
         samples = samples.to(device)
         samples1 = samples1.to(device)
-        # for i in range(samples.shape[0]):
-        #     img_tensor = samples[i]  # 获取单个图像的Tensor表示
-        #     img_pil = TF.to_pil_image(img_tensor)  # 将Tensor转换为PIL图像
-        #
-        #     # 显示图像
-        #     img_pil.show()
-        #
-        #     # 可选：如果希望每个图像保存到不同的文件中，可以在保存文件名中使用索引
-        #     img_pil.save(f'./image0_{i}.png')
-        # for i in range(samples1.shape[0]):
-        #     img_tensor = samples1[i]  # 获取单个图像的Tensor表示
-        #     img_pil = TF.to_pil_image(img_tensor)  # 将Tensor转换为PIL图像
-        #
-        #     # 显示图像
-        #     img_pil.show()
-        #
-        #     # 可选：如果希望每个图像保存到不同的文件中，可以在保存文件名中使用索引
-        #     img_pil.save(f'./image1_{i}.png')
 
         targets = [{k: v.to(device) for k, v in t.items()} for t in targets]
 
-        ctm_diag = {}                       # CTM 纯诊断量（权重 0）：只进日志
-        _gn = _ctm_gn = 0.0                 # 梯度范数诊断（无裁剪时保持 0）
+        ctm_diag = {}                       # CTM diagnostics only (weight 0), logged not optimised
+        _gn = _ctm_gn = 0.0                 # gradient-norm diagnostics, stay 0 when clipping is off
         if scaler is not None:
             with torch.autocast(device_type=str(device), cache_enabled=True):
                 outputs = model(samples, samples1, targets)
 
             with torch.autocast(device_type=str(device), enabled=False):
                 loss_dict = criterion(outputs, targets)
-                # ---- CTM 对齐监督（合成微不对齐）----
+                # ---- CTM alignment supervision (synthetic mild misalignment) ----
                 ctm_losses = outputs.get('ctm_losses', {})
                 _w_disp = float(getattr(getattr(dist.de_parallel(model), 'encoder', None),
                                         '_ctm_disp_w_eff', 1.0))
                 ctm_weight_dict = {
-                    'loss_ctm_disp': _w_disp,           # 位移回归（主监督）
-                    'loss_ctm_disp_region': 0.5 * _w_disp,   # 逐区域位移回归
-                    'loss_ctm_vreg': 1.0,               # V 正则（权重在内部已乘）
-                    'loss_ctm_dense': 0.0,               # 纯诊断：实测无益且会发散，关掉（代码保留）
+                    'loss_ctm_disp': _w_disp,           # displacement regression (main signal)
+                    'loss_ctm_disp_region': 0.5 * _w_disp,   # per-region displacement regression
+                    'loss_ctm_vreg': 1.0,               # V regulariser, its own weight applied inside
+                    'loss_ctm_dense': 0.0,               # off: measured useless and prone to diverging
                     'ctm_disp_err_px': 0.0,
-                'ctm_disp_err_px_t0': 0.0,         # 纯诊断：第 1 轮位移误差（像素）
-                    'ctm_disp_err_x': 0.0,             # 纯诊断：dx 轴平均绝对误差（像素）
-                    'ctm_disp_err_y': 0.0,             # 纯诊断：dy 轴平均绝对误差（像素）
-                    'ctm_disp_acc_axis': 0.0,           # 纯诊断：两轴方向符号正确率
-                    'ctm_disp_keep': 0.0,               # 纯诊断：过滤后保留的区域比例
-                'ctm_gate_align_mean': 0.0,         # 纯诊断：融合级可靠性门控 r 均值（1=完整使用对齐后 RGB 证据）
-                'ctm_film_gamma_mean': 0.0,         # 纯诊断：FiLM γ 均值（1=恒等）
-                'ctm_film_gamma_std': 0.0,          # 纯诊断：FiLM γ 逐通道标准差（0=均匀）
-                'ctm_film_beta_std': 0.0,           # 纯诊断：FiLM β 逐通道标准差（0=无偏置）
-                # ★ 分层（C3/C4）版本：所有层都登记，避免未登记的键被当成权重 1.0 的损失
+                'ctm_disp_err_px_t0': 0.0,         # diagnostic: displacement error of round 1 (px)
+                    'ctm_disp_err_x': 0.0,             # diagnostic: mean absolute error on dx (px)
+                    'ctm_disp_err_y': 0.0,             # diagnostic: mean absolute error on dy (px)
+                    'ctm_disp_acc_axis': 0.0,           # diagnostic: sign agreement of both axes
+                    'ctm_disp_keep': 0.0,               # diagnostic: fraction of regions kept after filtering
+                'ctm_gate_align_mean': 0.0,         # diagnostic: mean reliability gate r (1 = full aligned RGB)
+                'ctm_film_gamma_mean': 0.0,         # diagnostic: mean FiLM gamma (1 = identity)
+                'ctm_film_gamma_std': 0.0,          # diagnostic: per-channel std of FiLM gamma (0 = uniform)
+                'ctm_film_beta_std': 0.0,           # diagnostic: per-channel std of FiLM beta (0 = no offset)
+                # per-level (l0/l1/l2) variants: every key must be registered, since an
+                # unregistered key would be treated as a real loss with weight 1.0
                 'ctm_gate_align_mean_l0': 0.0, 'ctm_gate_align_mean_l1': 0.0,
                 'ctm_gate_align_mean_l2': 0.0,
                 'ctm_film_gamma_mean_l0': 0.0, 'ctm_film_gamma_mean_l1': 0.0,
@@ -202,25 +185,25 @@ def train_one_epoch_X(model: torch.nn.Module, criterion: torch.nn.Module,
                 'ctm_film_gamma_std_l2': 0.0,
                 'ctm_film_beta_std_l0': 0.0, 'ctm_film_beta_std_l1': 0.0,
                 'ctm_film_beta_std_l2': 0.0,
-                    'ctm_crop_cells': 0.0,             # 纯诊断：平均累计裁掉多少格（对齐量）
-                    'ctm_sync_norm': 0.0,               # 纯诊断：末步 ‖s_t‖（递推是否塌缩）
-                    'ctm_r_action': 0.0,                # 纯诊断：action EMA 的 r（→1 = query 冻结）
-                    'ctm_logit_scale': 0.0,            # 纯诊断：注意力增益 exp(logit_scale)
-                    'ctm_pe_scale': 0.0,               # 纯诊断：位置编码尺度
-                    'ctm_attn_conc': 0.0,               # 纯诊断：注意力集中度（0=均匀）
-                    'ctm_attn_sharp': 0.0,              # 纯诊断：注意力锐度（0=完全均匀 ⇒ 读数必为 0）
-                    'ctm_geom_lam': 0.0,                # 纯诊断：位置项投影估出的收缩系数 λ
-                    'ctm_geom_conf': 0.0,               # 纯诊断：区域置信度
-                    'ctm_geom_inlier': 0.0,             # 纯诊断：区域内 query 共识比例
-                    'ctm_logit_gain': 0.0,              # 纯诊断：注意力温度
-                    'ctm_c3_delta_abs': 0.0,   # 纯诊断：FPN 第四路偏置项 Δ 的平均幅度（≈0 = 该路未被使用）
+                    'ctm_crop_cells': 0.0,             # diagnostic: mean cumulative cropped cells
+                    'ctm_sync_norm': 0.0,               # diagnostic: ||s_t|| at the last step (is the recurrence collapsing)
+                    'ctm_r_action': 0.0,                # diagnostic: r of the action EMA (->1 means the query is frozen)
+                    'ctm_logit_scale': 0.0,            # diagnostic: attention gain exp(logit_scale)
+                    'ctm_pe_scale': 0.0,               # diagnostic: positional-encoding scale
+                    'ctm_attn_conc': 0.0,               # diagnostic: attention concentration (0 = uniform)
+                    'ctm_attn_sharp': 0.0,              # diagnostic: attention sharpness (0 = uniform, readout forced to 0)
+                    'ctm_geom_lam': 0.0,                # diagnostic: contraction factor lambda from the position term
+                    'ctm_geom_conf': 0.0,               # diagnostic: region confidence
+                    'ctm_geom_inlier': 0.0,             # diagnostic: fraction of inlier queries per region
+                    'ctm_logit_gain': 0.0,              # diagnostic: attention temperature
+                    'ctm_c3_delta_abs': 0.0,   # diagnostic: mean magnitude of the FPN fourth path (0 = unused)
                 }
                 for k, v in ctm_losses.items():
                     w = ctm_weight_dict.get(k, 1.0)
                     if w > 0.0:
                         loss_dict[k] = v * w
                     else:
-                        ctm_diag[k] = v.detach()        # 权重 0 → 纯诊断
+                        ctm_diag[k] = v.detach()        # weight 0, so pure diagnostic
 
             loss = sum(loss_dict.values())
             scaler.scale(loss).backward()
@@ -237,25 +220,26 @@ def train_one_epoch_X(model: torch.nn.Module, criterion: torch.nn.Module,
         else:
             outputs = model(samples, samples1, targets)
             loss_dict = criterion(outputs, targets)
-            # ---- CTM 对齐监督（合成微不对齐）----
+            # ---- CTM alignment supervision (synthetic mild misalignment) ----
             ctm_losses = outputs.get('ctm_losses', {})
             _w_disp = float(getattr(getattr(dist.de_parallel(model), 'encoder', None),
                                     '_ctm_disp_w_eff', 1.0))
             ctm_weight_dict = {
-                'loss_ctm_disp': _w_disp,           # 位移回归（主监督）
-                'loss_ctm_disp_region': 0.5 * _w_disp,   # 逐区域位移回归
-                'loss_ctm_dense': 0.0,               # 纯诊断：实测无益且会发散，关掉（代码保留）
+                'loss_ctm_disp': _w_disp,           # displacement regression (main signal)
+                'loss_ctm_disp_region': 0.5 * _w_disp,   # per-region displacement regression
+                'loss_ctm_dense': 0.0,               # off: measured useless and prone to diverging
                 'ctm_disp_err_px': 0.0,
-                'ctm_disp_err_px_t0': 0.0,         # 纯诊断：第 1 轮位移误差（像素）
-                'ctm_disp_err_x': 0.0,             # 纯诊断：dx 轴平均绝对误差（像素）
-                'ctm_disp_err_y': 0.0,             # 纯诊断：dy 轴平均绝对误差（像素）
-                'ctm_disp_acc_axis': 0.0,           # 纯诊断：两轴方向符号正确率
-                'ctm_disp_keep': 0.0,               # 纯诊断：过滤后保留的区域比例
-                'ctm_gate_align_mean': 0.0,         # 纯诊断：融合级可靠性门控 r 均值（1=完整使用对齐后 RGB 证据）
-                'ctm_film_gamma_mean': 0.0,         # 纯诊断：FiLM γ 均值（1=恒等）
-                'ctm_film_gamma_std': 0.0,          # 纯诊断：FiLM γ 逐通道标准差（0=均匀）
-                'ctm_film_beta_std': 0.0,           # 纯诊断：FiLM β 逐通道标准差（0=无偏置）
-                # ★ 分层（C3/C4）版本：所有层都登记，避免未登记的键被当成权重 1.0 的损失
+                'ctm_disp_err_px_t0': 0.0,         # diagnostic: displacement error of round 1 (px)
+                'ctm_disp_err_x': 0.0,             # diagnostic: mean absolute error on dx (px)
+                'ctm_disp_err_y': 0.0,             # diagnostic: mean absolute error on dy (px)
+                'ctm_disp_acc_axis': 0.0,           # diagnostic: sign agreement of both axes
+                'ctm_disp_keep': 0.0,               # diagnostic: fraction of regions kept after filtering
+                'ctm_gate_align_mean': 0.0,         # diagnostic: mean reliability gate r (1 = full aligned RGB)
+                'ctm_film_gamma_mean': 0.0,         # diagnostic: mean FiLM gamma (1 = identity)
+                'ctm_film_gamma_std': 0.0,          # diagnostic: per-channel std of FiLM gamma (0 = uniform)
+                'ctm_film_beta_std': 0.0,           # diagnostic: per-channel std of FiLM beta (0 = no offset)
+                # per-level (l0/l1/l2) variants: every key must be registered, since an
+                # unregistered key would be treated as a real loss with weight 1.0
                 'ctm_gate_align_mean_l0': 0.0, 'ctm_gate_align_mean_l1': 0.0,
                 'ctm_gate_align_mean_l2': 0.0,
                 'ctm_film_gamma_mean_l0': 0.0, 'ctm_film_gamma_mean_l1': 0.0,
@@ -264,25 +248,25 @@ def train_one_epoch_X(model: torch.nn.Module, criterion: torch.nn.Module,
                 'ctm_film_gamma_std_l2': 0.0,
                 'ctm_film_beta_std_l0': 0.0, 'ctm_film_beta_std_l1': 0.0,
                 'ctm_film_beta_std_l2': 0.0,
-                'ctm_crop_cells': 0.0,             # 纯诊断：平均累计裁掉多少格（对齐量）
-                'ctm_sync_norm': 0.0,               # 纯诊断：末步 ‖s_t‖（递推是否塌缩）
-                'ctm_r_action': 0.0,                # 纯诊断：action EMA 的 r（→1 = query 冻结）
-                'ctm_logit_scale': 0.0,            # 纯诊断：注意力增益 exp(logit_scale)
-                'ctm_pe_scale': 0.0,               # 纯诊断：位置编码尺度
-                'ctm_attn_conc': 0.0,               # 纯诊断：注意力集中度（0=均匀）
-                'ctm_attn_sharp': 0.0,              # 纯诊断：注意力锐度（0=完全均匀 ⇒ 读数必为 0）
-                'ctm_geom_lam': 0.0,                # 纯诊断：位置项投影估出的收缩系数 λ
-                'ctm_geom_conf': 0.0,               # 纯诊断：区域置信度
-                'ctm_geom_inlier': 0.0,             # 纯诊断：区域内 query 共识比例
-                'ctm_logit_gain': 0.0,              # 纯诊断：注意力温度
-                'ctm_c3_delta_abs': 0.0,   # 纯诊断：FPN 第四路偏置项 Δ 的平均幅度（≈0 = 该路未被使用）
+                'ctm_crop_cells': 0.0,             # diagnostic: mean cumulative cropped cells
+                'ctm_sync_norm': 0.0,               # diagnostic: ||s_t|| at the last step (is the recurrence collapsing)
+                'ctm_r_action': 0.0,                # diagnostic: r of the action EMA (->1 means the query is frozen)
+                'ctm_logit_scale': 0.0,            # diagnostic: attention gain exp(logit_scale)
+                'ctm_pe_scale': 0.0,               # diagnostic: positional-encoding scale
+                'ctm_attn_conc': 0.0,               # diagnostic: attention concentration (0 = uniform)
+                'ctm_attn_sharp': 0.0,              # diagnostic: attention sharpness (0 = uniform, readout forced to 0)
+                'ctm_geom_lam': 0.0,                # diagnostic: contraction factor lambda from the position term
+                'ctm_geom_conf': 0.0,               # diagnostic: region confidence
+                'ctm_geom_inlier': 0.0,             # diagnostic: fraction of inlier queries per region
+                'ctm_logit_gain': 0.0,              # diagnostic: attention temperature
+                'ctm_c3_delta_abs': 0.0,   # diagnostic: mean magnitude of the FPN fourth path (0 = unused)
             }
             for k, v in ctm_losses.items():
                 w = ctm_weight_dict.get(k, 1.0)
                 if w > 0.0:
                     loss_dict[k] = v * w
                 else:
-                    ctm_diag[k] = v.detach()        # 权重 0 → 纯诊断
+                    ctm_diag[k] = v.detach()        # weight 0, so pure diagnostic
 
             loss = sum(loss_dict.values())
             optimizer.zero_grad()
@@ -308,8 +292,8 @@ def train_one_epoch_X(model: torch.nn.Module, criterion: torch.nn.Module,
 
         ctm_diag_reduced = reduce_dict(ctm_diag) if ctm_diag else {}
         metric_logger.update(loss=loss_value, **loss_dict_reduced, **ctm_diag_reduced)
-        # 梯度诊断：全局范数（裁剪前）与 CTM 分支范数
-        # ★ CTM 已无独立参数组（optimizer.yml 里已删），所以只记录全局 lr
+        # gradient diagnostics: global norm before clipping, plus the CTM branch norm
+        # CTM has no separate param group any more, so only the global lr is logged
         metric_logger.update(total_grad_norm=float(_gn), ctm_grad_norm=float(_ctm_gn))
         metric_logger.update(lr=optimizer.param_groups[-1]["lr"])
 

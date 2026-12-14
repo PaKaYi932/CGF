@@ -305,7 +305,8 @@ class PResNetX(nn.Module):
         x1 = F.max_pool2d(conv1_1, kernel_size=3, stride=2, padding=1)
         outs = []
         outs1 = []
-        # 浅层 stage（return_idx 中第一个）输出后先用 CTM 对齐，再让更深 stage 处理对齐后的浅层
+        # align the shallowest returned stage first, then let deeper stages downsample
+        # the already-aligned output
         shallow_idx = self.return_idx[0]
         aligned = False
         for idx, stage in enumerate(self.res_layers):
@@ -315,7 +316,7 @@ class PResNetX(nn.Module):
                 outs.append(x)
                 outs1.append(x1)
             if align_fn is not None and idx == shallow_idx and not aligned:
-                x, x1 = align_fn(x, x1)   # 对齐后，后续 stage 在"已对齐的浅层"上继续下采样
+                x, x1 = align_fn(x, x1)   # later stages downsample the aligned shallow features
                 outs[-1] = x
                 outs1[-1] = x1
                 aligned = True

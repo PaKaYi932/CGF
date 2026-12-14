@@ -88,8 +88,8 @@ def get_contrastive_denoising_training_group(targets,
         known_bbox += rand_part * diff
         known_bbox.clip_(min=0.0, max=1.0)
         input_query_bbox = box_xyxy_to_cxcywh(known_bbox)
-        # 训练鲁棒性：噪声可能产生退化框（w/h<=0 或越界），inverse_sigmoid(0)=-inf、
-        # inverse_sigmoid(<0)=NaN 会污染解码器。先钳制到 (0,1) 开区间内再取反 sigmoid。
+        # noise can push boxes out of range or give w/h <= 0; inverse_sigmoid(0) is -inf
+        # and inverse_sigmoid(<0) is NaN, so clamp into the open interval (0, 1) first
         input_query_bbox = input_query_bbox.clamp(min=1e-3, max=1.0 - 1e-3)
         input_query_bbox = inverse_sigmoid(input_query_bbox)
 
