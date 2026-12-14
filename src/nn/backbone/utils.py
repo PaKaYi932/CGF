@@ -11,6 +11,7 @@ from typing import Dict, List
 import torch.nn as nn 
 
 
+# LEGACY: not used by the released configs.
 class IntermediateLayerGetter(nn.ModuleDict):
     """
     Module wrapper that returns intermediate layers from a model

@@ -1,3 +1,4 @@
+# status: historical — historical experiment; not used by the released results
 __include__: [
   '../dataset/align_flir_X_ir_detection_train1.yml',
   '../runtime.yml',

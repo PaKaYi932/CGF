@@ -1,6 +1,24 @@
 '''by lyuwenyu
 '''
 
+# STATUS: PAPER — reached by the four released configs.
+# ---------------------------------------------------------------------------
+# RT-DETR hybrid encoder plus the CGF cross-modal fusion path.
+#   HybridEncoder          : stock RT-DETR encoder (TransformerEncoder + FPN/PAN), kept for
+#                            the upstream COCO configs and for reference.
+#   EfficientFusionEncoder : the encoder used by this work. It runs cross-modal alignment on
+#                            one feature level (C3 by default, stride 8), feeds the aligned
+#                            features into the FPN/PAN, and exposes the alignment losses
+#                            through get_ctm_losses().
+# Switches (config block of the same name; value used in the paper in brackets):
+#   use_ctm          build the alignment branch          [True for CGF, False for baseline]
+#   ctm_type         which aligner to instantiate        [unset -> ctm_aligner.py]
+#   ctm_rounds       internal refinement iterations       [1]
+#   ctm_level        encoder level to align               [0 = C3]
+#   ctm_xfer_enhance pre-fusion enhancement through a@V   [true]
+#   ctm_synth_shift  synthesise misalignment (diagnostic) [False]
+# ---------------------------------------------------------------------------
+
 import copy
 import math
 import torch 

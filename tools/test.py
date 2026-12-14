@@ -24,6 +24,13 @@ E) "机制判据" --scan（最重要）
   python tools/test.py -c <cfg> -r <ckpt> [--ir .. --rgb ..] [--shift 8,-16]
   python tools/test.py -c <cfg> -r <ckpt> --scan 0,2,-2,5,-5
 """
+
+# STATUS: PAPER — single-image inference and synthetic-misalignment diagnostics.
+# ---------------------------------------------------------------------------
+# Loads one checkpoint, runs one IR/RGB pair and reports: detections, the offset field,
+# per-token correspondence maps and region-wise statistics. --shift dx,dy injects a known
+# misalignment so the estimated displacement can be checked against it.
+# ---------------------------------------------------------------------------
 import argparse
 import os
 import sys

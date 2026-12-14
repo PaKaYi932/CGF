@@ -47,6 +47,13 @@
     · agree             内点一致度 Σ wb·inl
     · lam               几何读数收缩系数 ∈ [floor, 1]
 """
+
+# STATUS: PAPER — built by EfficientFusionEncoder when alignment is enabled.
+# ---------------------------------------------------------------------------
+# How the alignment result is injected into the network: a fusion-level reliability gate and
+# a global FiLM. The gate only rescales the magnitude of the already-warped RGB features, so
+# it never changes the geometry; the FiLM modulates channels from the same reliability signals.
+# ---------------------------------------------------------------------------
 import torch
 import torch.nn as nn
 import torch.nn.functional as F

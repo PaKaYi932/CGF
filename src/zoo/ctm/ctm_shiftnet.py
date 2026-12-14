@@ -21,6 +21,14 @@
      保持与旧管线（`_ctm_logits`、CE 损失、`acc` 判据、工具）的接口兼容，
      也给梯度提供条件更好的监督。
 """
+
+# STATUS: OPTIONAL — alternative aligner, selected with ctm_type: 'shiftnet'.
+# Not used by the four released configs; kept for the ablation studies.
+# ---------------------------------------------------------------------------
+# Iterative displacement estimator: a single global query per modality, per-region soft-argmax
+# of the cross-modal attention peak, residual warping between rounds, and a robust
+# (median / MAD) aggregation of the per-region estimates.
+# ---------------------------------------------------------------------------
 import math
 
 import torch

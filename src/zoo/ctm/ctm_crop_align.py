@@ -22,6 +22,14 @@
   双向完整跨模态注意力矩阵 → 位移 = 注意力对【居中】格坐标的期望（线性通路，梯度 O(rp)）；
   逐 query 可信度 = 锐度×锐度×跨 query 共识；λ 由位置项投影精确解出；跨区域两级鲁棒共识。
 """
+
+# STATUS: OPTIONAL — alternative aligner, selected with ctm_type: 'cropalign'.
+# Not used by the four released configs; kept for the ablation studies.
+# ---------------------------------------------------------------------------
+# Cross-modal iterative alignment implemented as integer-cell *cropping*: every round takes a
+# shifted window from the original feature map and resizes it back, so the grid shape stays
+# constant. The head outputs a normalised [B,2] displacement.
+# ---------------------------------------------------------------------------
 import math
 
 import torch

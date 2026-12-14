@@ -259,6 +259,7 @@ class QAMNISTOperatorEmbeddings(nn.Module):
         # -1 for plus and -2 for minus
         return self.embedding(-x - 1)
 
+# LEGACY: unused by the released configs (left over from the CTM reference code).
 class QAMNISTIndexEmbeddings(torch.nn.Module):
     def __init__(self, max_seq_length, embedding_dim):
         super().__init__()
@@ -277,6 +278,7 @@ class QAMNISTIndexEmbeddings(torch.nn.Module):
     def forward(self, x):
         return self.embedding[x]
     
+# LEGACY: unused by the released configs (kept for reference).
 class ThoughtSteps:
     """
     Helper class for managing "thought steps" in the ctm_qamnist pipeline.
@@ -333,6 +335,7 @@ class MNISTBackbone(nn.Module):
         return self.layers(x)
 
 
+# LEGACY: unused by the released configs (left over from the CTM reference code).
 class MiniGridBackbone(nn.Module):
     def __init__(self, d_input, grid_size=7, num_objects=11, num_colors=6, num_states=3, embedding_dim=8):
         super().__init__()
@@ -369,6 +372,7 @@ class MiniGridBackbone(nn.Module):
         out = self.project_to_d_projection(torch.cat([obj_embed, color_embed, state_embed, pos_embed], dim=-1))
         return out
 
+# LEGACY: unused by the released configs (left over from the CTM reference code).
 class ClassicControlBackbone(nn.Module):
     def __init__(self, d_input):
         super().__init__()

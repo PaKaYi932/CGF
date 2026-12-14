@@ -7,6 +7,14 @@ by lyuwenyu
 modified for multispectral by yimingshaw
 """
 
+# STATUS: PAPER — training/evaluation loops used by both entries.
+# ---------------------------------------------------------------------------
+# Engine for the detector.
+#   train_one_epoch / evaluate   : single-image path (upstream RT-DETR).
+#   train_one_epochX / evaluateX : paired IR+RGB path, i.e. what CGF uses. A batch is
+#                                  (ir, rgb, targets); the model is called as model(ir, rgb).
+# ---------------------------------------------------------------------------
+
 import math
 import os
 import sys

@@ -1,3 +1,4 @@
+# status: paper — required by the four released configs (FLIR/LLVIP x CGF/baseline)
 gradient_accumulation_steps: 3
 
 sync_bn: False

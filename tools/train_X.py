@@ -2,6 +2,12 @@
 modified for multispectral by yimingshaw
 """
 
+# STATUS: PAPER — training/evaluation entry point for the dual-modal (IR+RGB) model.
+# ---------------------------------------------------------------------------
+# Same CLI as tools/train.py, but calls solver.fitX() / solver.valX() so that paired batches
+# are handled. Use this script for CGF; tools/train.py only supports single-image data.
+# ---------------------------------------------------------------------------
+
 import os 
 import sys 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))

@@ -1,3 +1,4 @@
+# status: paper — required by the four released configs (FLIR/LLVIP x CGF/baseline)
 # =============================================================================
 #  LLVIP train3 的 8 卡版本（启用 SyncBN）  —— 对应 flir 的
 #  gmdetr_r50vd_6x_align_flir_X_train3_8gpu.yml，只是换了数据集与输出目录

@@ -1,3 +1,12 @@
+
+# STATUS: PAPER — default aligner (the released configs leave ctm_type unset).
+# ---------------------------------------------------------------------------
+# CTM-based cross-modal alignment head.
+#   ContinuousThoughtMachine : iterative synchronisation module. It reads the RGB/IR C3
+#   features, predicts an offset field and warps one modality onto the other; the aligned
+#   features go back to EfficientFusionEncoder, which also supervises the predicted offsets
+#   through get_ctm_losses(). The internal iteration count is ctm_rounds (paper: 1).
+# ---------------------------------------------------------------------------
 import torch.nn as nn
 import torch
 import torch.nn.functional as F

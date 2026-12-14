@@ -70,6 +70,7 @@ class _ResNet(nn.Module):
         return out
         
 
+# LEGACY: experimental backbone from the design phase; not used by the released configs.
 @register
 class MResNet(nn.Module):
     def __init__(self, num_classes=10, num_blocks=[2, 2, 2, 2]) -> None:

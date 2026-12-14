@@ -1,3 +1,4 @@
+# status: historical — historical experiment; not used by the released results
 __include__: [
   # 1. 这里的路径必须改成你上一轮写好的 LLVIP 数据集配置文件
   '../dataset/llvip_X_ir_detection_train1.yml',

@@ -50,6 +50,14 @@ det_engine / tools 一律不用改：
 新增诊断（供 tools / 验收脚本）：
     _flow_d1, _flow_d2, _flow_w, _region_agree, _sharp_lam1, _sharp_lam2, _resid_all, _S
 """
+
+# STATUS: OPTIONAL — alternative aligner, selected with ctm_type: 'geomattn'.
+# Not used by the four released configs; kept for the ablation studies.
+# ---------------------------------------------------------------------------
+# Pure geometric attention estimator. For every region it builds the full bi-directional
+# cross-modal attention matrix and reads the displacement as the expectation of the centred
+# cell coordinates; the residual is iterated as s <- s + (d1 - d2) / 2.
+# ---------------------------------------------------------------------------
 import math
 
 import torch

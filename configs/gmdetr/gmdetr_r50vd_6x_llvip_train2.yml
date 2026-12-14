@@ -1,3 +1,4 @@
+# status: historical — historical experiment; not used by the released results
 __include__: [
   # 必须使用第二阶段的数据配置文件！
   '../dataset/llvip_X_ir_detection_train2.yml',

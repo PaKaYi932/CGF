@@ -1,3 +1,4 @@
+# status: paper — required by the four released configs (FLIR/LLVIP x CGF/baseline)
 task: detection
 
 num_classes: 1

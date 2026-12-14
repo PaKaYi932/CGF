@@ -1,3 +1,4 @@
+# status: ablation — ablation arm; not used by the four released configs
 # 自动生成：仅用于测量基线成本（关闭整条 CTM 分支）
 # 覆盖 use_ctm: false ⇒ ctm_aligner / ctm_proj / 融合前增强 / C3 偏置全部不构建
 __include__:

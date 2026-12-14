@@ -2,6 +2,13 @@
 by lyuwenyu
 modified for multispectral by yimingshaw
 '''
+
+# STATUS: PAPER.
+# ---------------------------------------------------------------------------
+# DetSolver wraps the config into train/val loops.
+#   fit / val  : single-image entry (tools/train.py).
+#   fitX / valX: paired IR+RGB entry (tools/train_X.py) — this is the one used by CGF.
+# ---------------------------------------------------------------------------
 import os
 import time 
 import json
