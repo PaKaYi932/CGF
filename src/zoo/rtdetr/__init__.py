@@ -1,5 +1,6 @@
 """by lyuwenyu
 """
+# Modified for CGF (2026) -- see NOTICE.
 
 
 from .rtdetr import *

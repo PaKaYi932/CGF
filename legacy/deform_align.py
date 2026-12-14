@@ -10,6 +10,7 @@ resample_feature : 用 CTM 预测的逐位置偏移对特征做可变形重采�
 （历史上的 AuxDetectHead + 逐样本的 t1/t2 选步已废弃删除；当前 CTM 的监督见
   hybrid_encoder.EfficientFusionEncoder.get_ctm_losses。）
 """
+# Vendored from the CTM reference implementation -- see legacy/README.md.
 import torch
 import torch.nn.functional as F
 

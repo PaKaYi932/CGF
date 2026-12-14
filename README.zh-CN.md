@@ -311,5 +311,6 @@ python tools/train_X.py -c configs/gmdetr/gmdetr_r50vd_6x_llvip_train3_baseline.
 ## 许可与致谢
 
 - 本仓库以 **Apache-2.0** 发布，见 [LICENSE](LICENSE)。
-- 代码基于 [RT-DETR](https://github.com/lyuwenyu/RT-DETR)（Apache-2.0）与 GM-DETR 的融合编码器改造，**保留上游版权与许可声明**；修改过的文件在文件头注明。
+- 代码基于 [RT-DETR](https://github.com/lyuwenyu/RT-DETR)（Copyright (c) 2023 lyuwenyu）、
+  [DETR](https://github.com/facebookresearch/detr)（Copyright (c) Facebook, Inc. and its affiliates）与 GM-DETR 的多光谱改造版，均为 Apache-2.0；**上游署名原样保留**，每个被我们修改的文件都标有 `# Modified for CGF (2026) -- see NOTICE.`，详见 [NOTICE](NOTICE)。
 - 数据集版权归各数据集发布方所有：FLIR ADAS / FLIR-aligned（AR-CNN）、LLVIP。

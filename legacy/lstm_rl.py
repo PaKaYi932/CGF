@@ -1,3 +1,4 @@
+# Vendored from the CTM reference implementation -- see legacy/README.md.
 import torch.nn as nn
 import torch
 import torch.nn.functional as F # Used for GLU if not in modules

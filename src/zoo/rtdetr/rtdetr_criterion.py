@@ -4,6 +4,7 @@ https://github.com/facebookresearch/detr/blob/main/models/detr.py
 
 by lyuwenyu
 """
+# Modified for CGF (2026) -- see NOTICE.
 
 
 import torch 

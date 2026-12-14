@@ -1,3 +1,4 @@
+# Vendored from the CTM reference implementation -- see legacy/README.md.
 import torch
 import numpy as np
 from models.ctm import ContinuousThoughtMachine

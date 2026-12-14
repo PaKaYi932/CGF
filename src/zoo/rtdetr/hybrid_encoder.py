@@ -1,5 +1,6 @@
 '''by lyuwenyu
 '''
+# Modified for CGF (2026) -- see NOTICE.
 
 # STATUS: PAPER — reached by the four released configs.
 # ---------------------------------------------------------------------------

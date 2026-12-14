@@ -2,6 +2,7 @@
 by lyuwenyu
 modified for multispectral by yimingshaw
 '''
+# Modified for CGF (2026) -- see NOTICE.
 
 # STATUS: PAPER.
 # ---------------------------------------------------------------------------

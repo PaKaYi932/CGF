@@ -3,6 +3,7 @@ https://github.com/pytorch/vision/blob/main/torchvision/models/_utils.py
 
 by lyuwenyu
 """
+# Modified for CGF (2026) -- see NOTICE.
 
 from collections import OrderedDict
 from typing import Dict, List

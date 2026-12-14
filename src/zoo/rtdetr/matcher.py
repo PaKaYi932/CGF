@@ -4,6 +4,7 @@ Modules to compute the matching cost and solve the corresponding LSAP.
 
 by lyuwenyu
 """
+# Modified for CGF (2026) -- see NOTICE.
 
 import torch
 import torch.nn.functional as F 

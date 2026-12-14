@@ -339,8 +339,9 @@ configuration after resolving all includes.
 ## Licence and Acknowledgements
 
 - Released under the **Apache-2.0** licence; see [LICENSE](LICENSE).
-- The code is derived from [RT-DETR](https://github.com/lyuwenyu/RT-DETR) (Apache-2.0) and the GM-DETR
-  fusion encoder. Upstream copyright and licence notices are retained; substantially modified files are
-  noted in [NOTICE](NOTICE).
+- The code is derived from [RT-DETR](https://github.com/lyuwenyu/RT-DETR) (Copyright (c) 2023 lyuwenyu),
+  [DETR](https://github.com/facebookresearch/detr) (Copyright (c) Facebook, Inc. and its affiliates) and the
+  GM-DETR multispectral port, all under Apache-2.0. Upstream attributions are retained verbatim; every file
+  we modified carries `# Modified for CGF (2026) -- see NOTICE.`; see [NOTICE](NOTICE) for details.
 - The datasets remain under the licences of their respective publishers: FLIR ADAS / FLIR-aligned
   (AR-CNN) and LLVIP.

@@ -3,6 +3,7 @@
 https://github.com/facebookresearch/detr/blob/main/util/misc.py
 Mostly copy-paste from torchvision references.
 """
+# Modified for CGF (2026) -- see NOTICE.
 
 import time
 import pickle

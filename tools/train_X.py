@@ -1,6 +1,7 @@
 """by lyuwenyu
 modified for multispectral by yimingshaw
 """
+# Modified for CGF (2026) -- see NOTICE.
 
 # STATUS: PAPER — training/evaluation entry point for the dual-modal (IR+RGB) model.
 # ---------------------------------------------------------------------------

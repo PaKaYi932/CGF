@@ -1,3 +1,4 @@
+# Vendored from the CTM reference implementation -- see legacy/README.md.
 import torch.nn as nn
 
 # Local imports (Assuming these contain necessary custom modules)

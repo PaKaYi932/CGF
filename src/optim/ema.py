@@ -4,6 +4,7 @@ https://github.com/ultralytics/yolov5/blob/master/utils/torch_utils.py#L404
 
 by lyuwenyu
 """
+# Modified for CGF (2026) -- see NOTICE.
 
 import torch
 import torch.nn as nn 
