@@ -52,6 +52,20 @@ aligned targets are strongly activated in the last column.
 
 ---
 
+## Code Map / What Is Used
+
+Not every file here is on the paper path: the design process left behind several alternative
+aligners, historical configs and prototype files. See **[docs/CODE_MAP.md](docs/CODE_MAP.md)** for
+a module-by-module table with three statuses:
+
+- **PAPER** — reached by the four released configs;
+- **OPTIONAL** — configurable (e.g. `ctm_type: cropalign|geomattn|shiftnet`, ablation arms), not used
+  for the reported numbers;
+- **LEGACY** — unused, kept under `legacy/` for provenance.
+
+Config files carry the same information in their first line (`# status: paper|ablation|historical`),
+and unused classes in the source are annotated in place.
+
 ## Repository Layout
 
 ```

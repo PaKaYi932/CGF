@@ -38,6 +38,17 @@
 
 ---
 
+## 代码地图：哪些是论文用到的
+
+仓库里并非所有文件都在论文路径上：设计过程留下了若干备选对齐模块、历史配置与原型文件。
+逐模块的状态见 **[docs/CODE_MAP.md](docs/CODE_MAP.md)**，共三档：
+
+- **PAPER** —— 四个发布配置能触达；
+- **OPTIONAL** —— 可配置（如 `ctm_type: cropalign|geomattn|shiftnet`、消融臂），但未用于论文数字；
+- **LEGACY** —— 无引用，收在 `legacy/` 仅供参考。
+
+配置文件第一行也标了同样信息（`# status: paper|ablation|historical`），源码里未被使用的类已就地注释。
+
 ## 目录结构
 
 ```
